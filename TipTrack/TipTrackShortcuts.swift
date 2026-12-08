@@ -7,8 +7,8 @@ import SwiftUI
 extension TipPeriod: AppEnum {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Time Period")
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .today: "Today",
-        .yesterday: "Yesterday",
+        .today: DisplayRepresentation(title: "Today", synonyms: ["Tonight"]),
+        .yesterday: DisplayRepresentation(title: "Yesterday", synonyms: ["Last Night"]),
         .thisWeek: "This Week",
         .lastWeek: "Last Week",
         .thisMonth: "This Month",
@@ -33,8 +33,13 @@ enum TipWeekday: Int, AppEnum {
     case sunday = 1, monday, tuesday, wednesday, thursday, friday, saturday
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Day of the Week")
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .sunday: "Sunday", .monday: "Monday", .tuesday: "Tuesday", .wednesday: "Wednesday",
-        .thursday: "Thursday", .friday: "Friday", .saturday: "Saturday"
+        .sunday: DisplayRepresentation(title: "Sunday", synonyms: ["Sundays"]),
+        .monday: DisplayRepresentation(title: "Monday", synonyms: ["Mondays"]),
+        .tuesday: DisplayRepresentation(title: "Tuesday", synonyms: ["Tuesdays"]),
+        .wednesday: DisplayRepresentation(title: "Wednesday", synonyms: ["Wednesdays"]),
+        .thursday: DisplayRepresentation(title: "Thursday", synonyms: ["Thursdays"]),
+        .friday: DisplayRepresentation(title: "Friday", synonyms: ["Fridays"]),
+        .saturday: DisplayRepresentation(title: "Saturday", synonyms: ["Saturdays"])
     ]
     var name: String { Calendar.current.weekdaySymbols[rawValue - 1] }
 }
@@ -381,7 +386,14 @@ struct LogTipsWithSiriIntent: AppIntent {
             if jobs.count == 1 { jobEntity = jobs[0] }
             else if !jobs.isEmpty { throw $job.needsValueError("Which job did you work?") }
         }
-        let credit = creditTips ?? 0, cash = cashTips ?? 0, out = tipOut ?? 0
+        // "Log a shift at Milano's" names no amounts: ask for them instead of failing.
+        // Requests that give any amount (or hours) leave the rest at zero.
+        var credit = creditTips ?? 0, cash = cashTips ?? 0
+        if creditTips == nil && cashTips == nil && hoursWorked == nil {
+            credit = try await $creditTips.requestValue("How much did you make in credit tips?")
+            cash = try await $cashTips.requestValue("How much did you make in cash tips?")
+        }
+        let out = tipOut ?? 0
         let shiftDate = date ?? Date()
         try TipTrackSiriRules.validate(credit: credit, cash: cash, tipOut: out,
             hours: hoursWorked, hourlyRate: hourlyRate, date: shiftDate)
@@ -520,7 +532,6 @@ struct TipTrackShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: AskTipTrackIntent(), phrases: [
             "How much did I make in \(.applicationName)",
-            "How much did I make tonight in \(.applicationName)",
             "What about \(\.$period) in \(.applicationName)",
             "How much did I make \(\.$period) in \(.applicationName)",
             "How much did I make at my job \(\.$period) in \(.applicationName)",
@@ -536,13 +547,20 @@ struct TipTrackShortcuts: AppShortcutsProvider {
         ], shortTitle: "Earnings Insights", systemImageName: "chart.bar.fill")
         AppShortcut(intent: AskWeekdayAverageIntent(), phrases: [
             "What do I average on \(\.$weekday) in \(.applicationName)",
-            "How much do I make on \(\.$weekday) in \(.applicationName)"
+            "How much do I make on \(\.$weekday) in \(.applicationName)",
+            "What do I make on \(\.$weekday) on average in \(.applicationName)"
         ], shortTitle: "Day of the Week", systemImageName: "calendar.day.timeline.left")
         AppShortcut(intent: LogTipsWithSiriIntent(), phrases: [
             "Log a shift in \(.applicationName)",
             "Log a shift at \(\.$job) in \(.applicationName)",
+            "Log a shift for \(\.$job) in \(.applicationName)",
             "Log my tips in \(.applicationName)"
         ], shortTitle: "Log a Shift", systemImageName: "plus.circle.fill")
+        // A spoken date can't be part of a shortcut phrase, so this one asks "Which day?".
+        AppShortcut(intent: AskAboutDayIntent(), phrases: [
+            "How much did I make on a specific day in \(.applicationName)",
+            "Ask \(.applicationName) about a day"
+        ], shortTitle: "Ask About a Day", systemImageName: "calendar.badge.clock")
         AppShortcut(intent: ViewTipHistoryIntent(), phrases: ["Show my tip history in \(.applicationName)"],
             shortTitle: "Tip History", systemImageName: "clock.arrow.circlepath")
         AppShortcut(intent: OpenShiftCalendarIntent(), phrases: ["Open my shift calendar in \(.applicationName)"],
