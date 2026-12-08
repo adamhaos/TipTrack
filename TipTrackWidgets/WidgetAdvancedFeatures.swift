@@ -99,6 +99,8 @@ struct TipTrackSevenDayWidget: Widget {
 }
 
 fileprivate struct TonightWidgetView: View {
+    // False in StandBy, CarPlay and HomeView, where the system removes the background.
+    @Environment(\.showsWidgetContainerBackground) private var showsBackground
     let entry: AdvancedWidgetEntry
     private var tonight: AdvancedScheduleItem? {
         entry.schedule.first { $0.end > entry.date && Calendar.current.isDateInToday($0.start) }
@@ -117,7 +119,10 @@ fileprivate struct TonightWidgetView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 if let forecast { Text("Typical: \(forecast, format: .currency(code: "USD"))").font(.caption2).foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
-                Link(destination: URL(string: "tiptrack://log")!) { Label("Log Shift", systemImage: "plus.circle.fill").font(.caption.bold()) }
+                // CarPlay can't open TipTrack3r, so the button only shows where a tap works.
+                if showsBackground {
+                    Link(destination: URL(string: "tiptrack://log")!) { Label("Log Shift", systemImage: "plus.circle.fill").font(.caption.bold()) }
+                }
             } else {
                 Spacer()
                 Text("No shift scheduled tonight").font(.subheadline).foregroundStyle(.secondary)
@@ -157,8 +162,17 @@ struct TipTrackQuickEntryWidget: Widget {
         .configurationDisplayName("Quick Entry")
         .description("Start a timer or log a shift.")
         .supportedFamilies([.systemSmall])
+        // Both buttons open the app, which CarPlay can't do, so mark CarPlay as a poor fit.
+        .disfavoredLocations(Self.carPlayLocations, for: [.systemSmall])
+    }
+
+    /// The CarPlay widget location only exists on iOS 26 and later.
+    private static var carPlayLocations: [WidgetLocation] {
+        if #available(iOS 26.0, *) { return [.carPlay] }
+        return []
     }
 }
+
 
 enum WidgetRouteDestination: String, AppEnum {
     case start, stop, log, history, calendar
@@ -236,32 +250,9 @@ private struct LiveShiftEndButton: View {
 struct TipTrackLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: LiveShiftAttributes.self) { context in
-            let state = context.state
-            VStack(spacing: 12) {
-                HStack(spacing: 12) {
-                    LiveShiftJobBadge(state: state)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(state.jobName)
-                            .font(.headline)
-                            .lineLimit(1)
-                        Text("On the clock since \(state.startedAt.formatted(date: .omitted, time: .shortened))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    Text(timerInterval: state.elapsed, countsDown: false)
-                        .font(.system(.title, design: .rounded).monospacedDigit().bold())
-                        .foregroundStyle(state.tint)
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: 130, alignment: .trailing)
-                        .lineLimit(1)
-                }
-                LiveShiftEndButton()
-            }
-            .padding(16)
-            .activityBackgroundTint(Color.black.opacity(0.88))
-            .activitySystemActionForegroundColor(.white)
+            LiveShiftActivityView(state: context.state)
+                .activityBackgroundTint(Color.black.opacity(0.88))
+                .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             let state = context.state
             return DynamicIsland {
@@ -311,6 +302,68 @@ struct TipTrackLiveActivity: Widget {
             }
             .keylineTint(state.tint)
         }
+        // CarPlay (and the Apple Watch Smart Stack) show the small family. Without it,
+        // CarPlay falls back to the compact Dynamic Island views.
+        .supplementalActivityFamilies([.small])
+    }
+}
+
+/// Lock Screen / banner Live Activity, plus a small read-only layout for CarPlay and the
+/// Watch Smart Stack. Live Activities can't be tapped in CarPlay, so the small one has no button.
+private struct LiveShiftActivityView: View {
+    @Environment(\.activityFamily) private var activityFamily
+    let state: LiveShiftAttributes.ContentState
+
+    var body: some View {
+        if activityFamily == .small {
+            small
+        } else {
+            full
+        }
+    }
+
+    private var small: some View {
+        HStack(spacing: 10) {
+            LiveShiftJobBadge(state: state, size: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.jobName)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(timerInterval: state.elapsed, countsDown: false)
+                    .font(.system(.title2, design: .rounded).monospacedDigit().bold())
+                    .foregroundStyle(state.tint)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+    }
+
+    private var full: some View {
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    LiveShiftJobBadge(state: state)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(state.jobName)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Text("On the clock since \(state.startedAt.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Text(timerInterval: state.elapsed, countsDown: false)
+                        .font(.system(.title, design: .rounded).monospacedDigit().bold())
+                        .foregroundStyle(state.tint)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 130, alignment: .trailing)
+                        .lineLimit(1)
+                }
+                LiveShiftEndButton()
+            }
+            .padding(16)
     }
 }
 

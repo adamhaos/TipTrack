@@ -3,10 +3,17 @@ import SwiftUI
 import WidgetKit
 
 enum SummaryPeriod: String, AppEnum {
-    case weekly, monthly
+    case today, weekly, monthly
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Period")
-    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [.weekly: "This Week", .monthly: "This Month"]
-    var title: String { self == .weekly ? "This Week" : "This Month" }
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .today: "Today", .weekly: "This Week", .monthly: "This Month"
+    ]
+    var title: String {
+        switch self { case .today: "Today"; case .weekly: "This Week"; case .monthly: "This Month" }
+    }
+    var component: Calendar.Component {
+        switch self { case .today: .day; case .weekly: .weekOfYear; case .monthly: .month }
+    }
 }
 enum SummaryStyle: String, AppEnum {
     case gradient, minimal, cards
@@ -75,7 +82,7 @@ struct TipTrackSummaryProvider: AppIntentTimelineProvider {
         var calendar = Calendar.current
         calendar.firstWeekday = UserDefaults(suiteName: "group.atm.TipTrack")?
             .object(forKey: "calendar.weekStart") as? Int ?? 2
-        let component: Calendar.Component = configuration.period == .weekly ? .weekOfYear : .month
+        let component = configuration.period.component
         let boundary = calendar.dateInterval(of: component, for: now)?.end ?? now.addingTimeInterval(86400)
         return Timeline(entries: [makeEntry(configuration, date: now), makeEntry(configuration, date: boundary)],
             policy: .after(min(boundary, now.addingTimeInterval(1800))))
@@ -94,7 +101,7 @@ struct TipTrackSummaryProvider: AppIntentTimelineProvider {
         var calendar = Calendar.current
         calendar.firstWeekday = UserDefaults(suiteName: "group.atm.TipTrack")?
             .object(forKey: "calendar.weekStart") as? Int ?? 2
-        guard let interval = calendar.dateInterval(of: config.period == .weekly ? .weekOfYear : .month, for: date) else { return entry }
+        guard let interval = calendar.dateInterval(of: config.period.component, for: date) else { return entry }
         let shifts = stored.shifts.filter { $0.date >= interval.start && $0.date < interval.end }
         entry.credit = shifts.reduce(0) { $0 + $1.creditEarnings }
         entry.netCash = shifts.reduce(0) { $0 + $1.netCash }
@@ -107,9 +114,61 @@ struct TipTrackSummaryProvider: AppIntentTimelineProvider {
 }
 struct TipTrackWidgetView: View {
     @Environment(\.widgetFamily) private var family
+    // False in StandBy, CarPlay and the Apple HomeView Modular face, where the system
+    // removes the background and scales the small widget up for reading at a distance.
+    @Environment(\.showsWidgetContainerBackground) private var showsBackground
     let entry: SummaryEntry
     private var foreground: Color { entry.style == .gradient ? .white : .primary }
+    private var isGlance: Bool { !showsBackground && family == .systemSmall }
     var body: some View {
+        Group {
+            if isGlance { glance } else { standard }
+        }
+        .containerBackground(for: .widget) {
+            if entry.style == .gradient {
+                LinearGradient(colors: [entry.accent.color.opacity(0.9), .black],
+                    startPoint: .topLeading, endPoint: .bottomTrailing)
+            } else {
+                Color(uiColor: .systemBackground)
+                    .overlay(entry.accent.color.opacity(entry.style == .cards ? 0.04 : 0.1))
+            }
+        }
+        .widgetURL(URL(string: "tiptrack://log"))
+    }
+    /// Big, glanceable total for StandBy, CarPlay and HomeView. No Log Shift button:
+    /// CarPlay can't open TipTrack3r, so a button there would only be dimmed.
+    private var glance: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(entry.period.title, systemImage: entry.hidden ? "eye.slash" : "banknote")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if entry.hidden {
+                Text("Hidden")
+                    .font(.system(size: 36, weight: .bold, design: .rounded))
+                    .lineLimit(1).minimumScaleFactor(0.6)
+            } else if entry.needsOpen {
+                Text("Open TipTrack3r to sync")
+                    .font(.title3.bold())
+                    .lineLimit(2).minimumScaleFactor(0.7)
+            } else {
+                Text(entry.total, format: .currency(code: "USD"))
+                    .font(.system(size: 44, weight: .bold, design: .rounded))
+                    .foregroundStyle(entry.accent.color)
+                    .lineLimit(1).minimumScaleFactor(0.4)
+                    .privacySensitive()
+                if entry.layout != .totalOnly {
+                    Text("\(entry.count) \(entry.count == 1 ? "shift" : "shifts")")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+    private var standard: some View {
         VStack(alignment: .leading, spacing: entry.layout == .compact ? 4 : 8) {
             HStack {
                 Text(entry.period.title).font(.caption.weight(.semibold))
@@ -152,16 +211,6 @@ struct TipTrackWidgetView: View {
                     .foregroundStyle(foreground)
             }
         }
-        .containerBackground(for: .widget) {
-            if entry.style == .gradient {
-                LinearGradient(colors: [entry.accent.color.opacity(0.9), .black],
-                    startPoint: .topLeading, endPoint: .bottomTrailing)
-            } else {
-                Color(uiColor: .systemBackground)
-                    .overlay(entry.accent.color.opacity(entry.style == .cards ? 0.04 : 0.1))
-            }
-        }
-        .widgetURL(URL(string: "tiptrack://log"))
     }
     private func metric(_ title: String, _ amount: Double) -> some View {
         HStack {
@@ -178,7 +227,7 @@ struct TipTrackSummaryWidget: Widget {
             TipTrackWidgetView(entry: $0)
         }
         .configurationDisplayName("Tip Summary")
-        .description("Weekly or monthly tips, your style, and quick shift entry.")
+        .description("Today, this week or this month, your style, and quick shift entry.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
