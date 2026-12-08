@@ -163,6 +163,13 @@ struct TipTrackWidgetView: View {
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if let hourly = entry.hourly {
+                        Text("\(hourly.formatted(.currency(code: "USD").precision(.fractionLength(0)))) per hour")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .privacySensitive()
+                    }
                 }
             }
         }
@@ -369,11 +376,15 @@ struct UpcomingProvider: TimelineProvider {
 
 struct UpcomingShiftsView: View {
     @Environment(\.widgetFamily) private var family
+    // False in StandBy, CarPlay and HomeView, where the small widget is read at a distance.
+    @Environment(\.showsWidgetContainerBackground) private var showsBackground
     let entry: UpcomingEntry
 
     var body: some View {
         Group {
-            if family == .systemMedium {
+            if family == .systemSmall && !showsBackground {
+                UpcomingGlance(entry: entry)
+            } else if family == .systemMedium {
                 UpcomingCalendarStrip(entry: entry)
             } else {
                 UpcomingShiftList(shifts: Array(entry.shifts.prefix(3)))
@@ -449,6 +460,48 @@ private struct UpcomingDayCard: View {
     }
 }
 
+/// Next shift in large type for CarPlay, StandBy and HomeView, with the one after it below.
+private struct UpcomingGlance: View {
+    let entry: UpcomingEntry
+
+    private func dayText(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) { return "Today" }
+        if Calendar.current.isDateInTomorrow(date) { return "Tomorrow" }
+        return date.formatted(.dateTime.weekday(.wide))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label("Next Shift", systemImage: "calendar")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if let next = entry.shifts.first {
+                Text(next.jobName)
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .lineLimit(1).minimumScaleFactor(0.5)
+                Text(next.start <= entry.date ? "Now until \(next.end.formatted(date: .omitted, time: .shortened))"
+                    : "\(dayText(next.start)) \(next.start.formatted(date: .omitted, time: .shortened))")
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                if entry.shifts.count > 1 {
+                    let after = entry.shifts[1]
+                    Text("Then \(dayText(after.start)), \(after.jobName)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                }
+            } else {
+                Text("No shifts in the next 5 days")
+                    .font(.title3.bold())
+                    .lineLimit(2).minimumScaleFactor(0.7)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+}
+
 private struct UpcomingShiftList: View {
     let shifts: [StoredScheduleItem]
 
@@ -504,11 +557,122 @@ struct TipTrackUpcomingWidget: Widget {
     }
 }
 
+// MARK: - Tip Stats (week + month at a glance; made for HomeView, CarPlay and StandBy)
+
+struct StatsEntry: TimelineEntry {
+    let date: Date
+    var week: Double = 0
+    var month: Double = 0
+    var weekShifts = 0
+    var hidden = false
+    var needsOpen = false
+}
+
+struct TipTrackStatsProvider: TimelineProvider {
+    func placeholder(in context: Context) -> StatsEntry {
+        StatsEntry(date: Date(), week: 700, month: 2_840, weekShifts: 4)
+    }
+    func getSnapshot(in context: Context, completion: @escaping (StatsEntry) -> Void) {
+        completion(context.isPreview ? placeholder(in: context) : makeEntry(Date()))
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<StatsEntry>) -> Void) {
+        let now = Date()
+        let midnight = Calendar.current.date(byAdding: .day, value: 1,
+            to: Calendar.current.startOfDay(for: now)) ?? now.addingTimeInterval(86400)
+        completion(Timeline(entries: [makeEntry(now), makeEntry(midnight)],
+            policy: .after(min(midnight, now.addingTimeInterval(1800)))))
+    }
+    private func makeEntry(_ date: Date) -> StatsEntry {
+        let defaults = UserDefaults(suiteName: "group.atm.TipTrack")
+        var entry = StatsEntry(date: date)
+        if defaults?.bool(forKey: "privacyEnabled") == true {
+            entry.hidden = true
+            return entry
+        }
+        guard let data = defaults?.data(forKey: "tiptrack.widget.snapshot"),
+              let stored = try? JSONDecoder().decode(StoredSnapshot.self, from: data) else {
+            entry.needsOpen = true
+            return entry
+        }
+        var calendar = Calendar.current
+        calendar.firstWeekday = defaults?.object(forKey: "calendar.weekStart") as? Int ?? 2
+        if let week = calendar.dateInterval(of: .weekOfYear, for: date) {
+            let shifts = stored.shifts.filter { $0.date >= week.start && $0.date < week.end }
+            entry.week = shifts.reduce(0) { $0 + $1.total }
+            entry.weekShifts = shifts.count
+        }
+        if let month = calendar.dateInterval(of: .month, for: date) {
+            entry.month = stored.shifts.filter { $0.date >= month.start && $0.date < month.end }
+                .reduce(0) { $0 + $1.total }
+        }
+        return entry
+    }
+}
+
+struct TipTrackStatsView: View {
+    // False in StandBy, CarPlay and HomeView, where the widget is scaled up with no background.
+    @Environment(\.showsWidgetContainerBackground) private var showsBackground
+    let entry: StatsEntry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: showsBackground ? 4 : 2) {
+            Label("Tip Stats", systemImage: entry.hidden ? "eye.slash" : "chart.bar.fill")
+                .font(showsBackground ? .caption.weight(.semibold) : .headline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if entry.hidden {
+                Text("Earnings hidden")
+                    .font(showsBackground ? .headline : .title2.bold())
+                Text("Open TipTrack3r to unlock")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else if entry.needsOpen {
+                Text("Open TipTrack3r to sync")
+                    .font(showsBackground ? .headline : .title3.bold())
+                    .lineLimit(2).minimumScaleFactor(0.7)
+            } else {
+                row("This Week", entry.week, size: showsBackground ? 26 : 34, color: .green)
+                row("This Month", entry.month, size: showsBackground ? 20 : 26, color: .primary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .containerBackground(.background, for: .widget)
+        .widgetURL(URL(string: "tiptrack://history"))
+    }
+
+    private func row(_ title: String, _ amount: Double, size: CGFloat, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(showsBackground ? .caption2.weight(.semibold) : .subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(amount, format: .currency(code: "USD"))
+                .font(.system(size: size, weight: .bold, design: .rounded))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.4)
+                .privacySensitive()
+        }
+    }
+}
+
+struct TipTrackStatsWidget: Widget {
+    let kind = "TipTrackStatsWidget"
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: TipTrackStatsProvider()) { TipTrackStatsView(entry: $0) }
+            .configurationDisplayName("Tip Stats")
+            .description("This week and this month at a glance. Great for StandBy, CarPlay and HomeView.")
+            .supportedFamilies([.systemSmall])
+    }
+}
+
 @main
 struct TipTrackWidgetsBundle: WidgetBundle {
     var body: some Widget {
         TipTrackSummaryWidget()
         TipTrackUpcomingWidget()
+        TipTrackStatsWidget()
         TipTrackLogShortcutWidget()
         TipTrackHistoryShortcutWidget()
         TipTrackCalendarShortcutWidget()
