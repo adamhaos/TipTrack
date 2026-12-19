@@ -294,7 +294,10 @@ struct AskTipInsightsIntent: AppIntent {
             let average = records.reduce(0) { $0 + $1.earnings } / Double(records.count)
             return .result(dialog: "You averaged \(average.formatted(.currency(code: "USD"))) per logged shift \(periodName)\(jobName), across \(records.count) shifts.")
         case .bestShift:
-            let best = records.sorted { $0.earnings == $1.earnings ? $0.date > $1.date : $0.earnings > $1.earnings }[0]
+            // Shifts hidden from Best shifts in Insights are skipped here too, unless that's all there is.
+            let visible = records.filter { !$0.isHidden }
+            let best = (visible.isEmpty ? records : visible)
+                .sorted { $0.earnings == $1.earnings ? $0.date > $1.date : $0.earnings > $1.earnings }[0]
             return .result(dialog: "Your highest-earning shift \(periodName)\(jobName) was at \(best.jobName) on \(best.date.formatted(date: .abbreviated, time: .omitted)): \(best.earnings.formatted(.currency(code: "USD"))).")
         case .bestPayingJob:
             let grouped = Dictionary(grouping: records, by: \.jobID)
@@ -379,19 +382,89 @@ struct LogTipsWithSiriIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await logShift(jobInput: $job, date: date, creditInput: $creditTips,
+            cashInput: $cashTips, tipOut: tipOut, hoursWorked: hoursWorked, hourlyRate: hourlyRate)
+    }
+}
+
+@available(iOS 27.3, *)
+@AppEntity(.generable)
+struct ShiftHourlyPay {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Hourly Pay"
+
+    @Property(title: "Hours Worked", description: "Hours worked as a decimal number.")
+    var hoursWorked: Double?
+
+    @Property(title: "Hourly Rate", description: "Base hourly wage in dollars before tips.")
+    var hourlyRate: Double?
+
+    var displayRepresentation: DisplayRepresentation {
+        if let hoursWorked, let hourlyRate {
+            return DisplayRepresentation(title: "\(hoursWorked.formatted()) hours at \(hourlyRate.formatted(.currency(code: "USD"))) per hour")
+        }
+        if let hoursWorked { return DisplayRepresentation(title: "\(hoursWorked.formatted()) hours") }
+        if let hourlyRate { return DisplayRepresentation(title: "\(hourlyRate.formatted(.currency(code: "USD"))) per hour") }
+        return DisplayRepresentation(title: "Hourly Pay")
+    }
+}
+
+// Keep the individual wage fields on the original action for saved shortcuts.
+@available(iOS 27.3, *)
+struct LogShiftToolIntent: ToolIntent {
+    static let title: LocalizedStringResource = "Log a Shift with Siri"
+    static let description = IntentDescription("Logs a worked shift in Tip Tracker with its credit card tips, cash tips, tip-out, and optional hours. Reads the entry back and asks for confirmation before saving.")
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+    static let openAppWhenRun = false
+
+    @Parameter(title: "Job", description: "The job or workplace the shift was at.", requestValueDialog: "Which job did you work?")
+    var job: TipTrackJobEntity?
+    @Parameter(title: "Date", description: "The day the shift was worked. Defaults to today.")
+    var date: Date?
+    @Parameter(title: "Credit Tips", description: "Credit card tips in dollars, before tip-out.", requestValueDialog: "How much did you make in credit tips?")
+    var creditTips: Double?
+    @Parameter(title: "Cash Tips", description: "Cash tips in dollars, before tip-out.", requestValueDialog: "How much did you make in cash tips?")
+    var cashTips: Double?
+    @Parameter(title: "Tip Out", description: "Dollars the person tipped out to coworkers, such as the bar or bussers. Subtracted from cash.")
+    var tipOut: Double?
+    @Parameter(title: "Hourly Pay", description: "Include only the hours or hourly rate explicitly provided.")
+    var hourlyPay: ShiftHourlyPay?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Log a shift at \(\.$job)") {
+            \.$date
+            \.$creditTips
+            \.$cashTips
+            \.$tipOut
+            \.$hourlyPay
+        }
+    }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await logShift(jobInput: $job, date: date, creditInput: $creditTips,
+            cashInput: $cashTips, tipOut: tipOut, hoursWorked: hourlyPay?.hoursWorked, hourlyRate: hourlyPay?.hourlyRate)
+    }
+}
+
+private extension AppIntent {
+    func logShift(jobInput: IntentParameter<TipTrackJobEntity?>, date: Date?,
+        creditInput: IntentParameter<Double?>, cashInput: IntentParameter<Double?>,
+        tipOut: Double?, hoursWorked: Double?, hourlyRate: Double?) async throws -> some IntentResult & ProvidesDialog {
+        let job = jobInput.wrappedValue
+        let creditTips = creditInput.wrappedValue
+        let cashTips = cashInput.wrappedValue
         try await TipTrackSiriPrivacy.authorize()
         var jobEntity = job
         if jobEntity == nil {
-            let jobs = try await TipTrackIntentStore.jobs()
+            let jobs = try TipTrackIntentStore.jobs()
             if jobs.count == 1 { jobEntity = jobs[0] }
-            else if !jobs.isEmpty { throw $job.needsValueError("Which job did you work?") }
+            else if !jobs.isEmpty { throw jobInput.needsValueError("Which job did you work?") }
         }
         // "Log a shift at Milano's" names no amounts: ask for them instead of failing.
         // Requests that give any amount (or hours) leave the rest at zero.
         var credit = creditTips ?? 0, cash = cashTips ?? 0
         if creditTips == nil && cashTips == nil && hoursWorked == nil {
-            credit = try await $creditTips.requestValue("How much did you make in credit tips?")
-            cash = try await $cashTips.requestValue("How much did you make in cash tips?")
+            credit = try await creditInput.requestValue("How much did you make in credit tips?")
+            cash = try await cashInput.requestValue("How much did you make in cash tips?")
         }
         let out = tipOut ?? 0
         let shiftDate = date ?? Date()
@@ -409,7 +482,7 @@ struct LogTipsWithSiriIntent: AppIntent {
         // Always confirm before saving: Siri may have misheard an amount or the job.
         try await requestConfirmation(actionName: .add, dialog: "Log \(summary)?")
 
-        let total = try await TipTrackIntentStore.logShift(jobID: jobEntity?.id, date: shiftDate,
+        let total = try TipTrackIntentStore.logShift(jobID: jobEntity?.id, date: shiftDate,
             credit: credit, cash: cash, tipOut: out, hours: hoursWorked, hourlyRate: hourlyRate)
         return .result(dialog: "Logged. That shift comes to \(total.formatted(usd)).")
     }
@@ -581,7 +654,6 @@ struct TipTrackShortcuts: AppShortcutsProvider {
 @available(iOS 27.3, *) extension OpenShiftCalendarIntent: ToolIntent {}
 @available(iOS 27.3, *) extension AskAboutDayIntent: ToolIntent {}
 @available(iOS 27.3, *) extension AskWeekdayAverageIntent: ToolIntent {}
-@available(iOS 27.3, *) extension LogTipsWithSiriIntent: ToolIntent {}
 #endif
 
 /// Siri result card for "Ask About Tips". Static content only: Siri renders it ahead of display.

@@ -242,6 +242,8 @@ struct ShiftCalendarView: View {
             .contentMargins(.bottom, 8, for: .scrollContent)
             .scrollDisabled(!showsDetails)
             .sheet(item: $shiftToEdit) { EditShiftSheet(shift: $0) }
+            // Embedded on a wide iPad, the History pane beside it already shows this bar.
+            .safeAreaInset(edge: .bottom) { if !embedded { DeletionUndoBar() } }
             .onChange(of: selected) { dayPage = 0 }
             .onChange(of: selectedJob) { dayPage = 0 }
             .protectEarnings()

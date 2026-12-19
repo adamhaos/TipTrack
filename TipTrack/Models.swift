@@ -91,7 +91,9 @@ final class Shift {
     var receiptImageName: String?
     var sourceFingerprint: String?
     var notes: String = ""
-    
+    /// Kept off the Best shifts list in Insights; still counted in every total, pace and ranking.
+    var hiddenFromInsights: Bool = false
+
     @Relationship
     var job: Job?
     

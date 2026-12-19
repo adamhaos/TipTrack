@@ -7,6 +7,7 @@ enum ShiftDeletion {
         for shift in shifts { shift.deletedAt = now }
         do {
             try context.save()
+            Haptics.delete()
             return nil
         } catch {
             context.rollback()
@@ -17,6 +18,7 @@ enum ShiftDeletion {
         for shift in shifts { shift.deletedAt = nil }
         do {
             try context.save()
+            Haptics.success()
             return nil
         } catch {
             context.rollback()

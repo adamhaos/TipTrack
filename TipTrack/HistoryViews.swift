@@ -20,6 +20,9 @@ struct WeeklyHistoryView: View {
     @State private var cardsAppeared = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedWeekForBreakdown: (key: String, date: Date, shifts: [Shift])? = nil
+    @State private var searchText = ""
+    @State private var shiftToEdit: Shift?
+    @FocusState private var isSearchFocused: Bool
     
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 12), count: textSize >= .xxLarge ? 1 : 2)
@@ -86,6 +89,12 @@ struct WeeklyHistoryView: View {
                     .padding(.horizontal, 32)
                 } else {
                     VStack(alignment: .leading, spacing: isExpanded ? 20 : 14) {
+                        if isExpanded {
+                            searchField
+                        }
+                        if isSearching {
+                            searchResults
+                        } else {
                         if !recentWeeklyGroups.isEmpty {
                             Text("Recent weeks")
                                 .font(.headline)
@@ -222,6 +231,7 @@ struct WeeklyHistoryView: View {
                             }
                             .padding(.horizontal)
                         }
+                        }
                     }
                     .padding(.vertical, isExpanded ? 12 : 8)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -230,6 +240,8 @@ struct WeeklyHistoryView: View {
                 }
             }
             .scrollDisabled(!isExpanded)
+            .scrollDismissesKeyboard(.immediately)
+            .sheet(item: $shiftToEdit) { EditShiftSheet(shift: $0) }
             .protectEarnings()
             .safeAreaInset(edge: .bottom) { DeletionUndoBar() }
             .background(Color(uiColor: .systemGroupedBackground))
@@ -258,6 +270,91 @@ struct WeeklyHistoryView: View {
         }
     }
     
+    private var isSearching: Bool {
+        isExpanded && !searchText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("Search job, note, date or amount", text: $searchText)
+                .focused($isSearchFocused)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 40)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+        .padding(.horizontal)
+    }
+
+    /// Every shift that matches all the words typed, newest first.
+    private var searchResults: some View {
+        let tokens = Self.searchTokens(searchText)
+        let matches = shifts.filter { shift in
+            let haystack = ShiftSearchIndex.text(for: shift)
+            return tokens.allSatisfy { haystack.contains($0) }
+        }
+        return LazyVStack(alignment: .leading, spacing: 10) {
+            Text("\(matches.count) \(matches.count == 1 ? "shift" : "shifts")")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+            if matches.isEmpty {
+                Text("No shifts match “\(searchText)”.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 24)
+            }
+            ForEach(matches) { shift in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(shift.date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().year()))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                    Button {
+                        isSearchFocused = false
+                        shiftToEdit = shift
+                    } label: {
+                        HistoryShiftRow(shift: shift)
+                    }
+                    .buttonStyle(PressableButtonStyle(scale: 0.98))
+                    .shiftQuickActions(shift) { shiftToEdit = shift }
+                }
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    /// The typed words, lowercased, with "$" and thousands separators dropped. Where the
+    /// separator is a point (as in Germany), it's dropped only before a full group of three
+    /// digits ("1.250,00"), so a typed "12.50" keeps its decimal point and still matches.
+    static func searchTokens(_ text: String, locale: Locale = .current) -> [String] {
+        var cleaned = text.lowercased().replacingOccurrences(of: "$", with: "")
+        if let grouping = locale.groupingSeparator, !grouping.isEmpty {
+            if grouping == ".",
+               let regex = try? NSRegularExpression(pattern: "(?<=\\d)\\.(?=\\d{3}(?!\\d))") {
+                cleaned = regex.stringByReplacingMatches(in: cleaned,
+                    range: NSRange(cleaned.startIndex..., in: cleaned), withTemplate: "")
+            } else {
+                cleaned = cleaned.replacingOccurrences(of: grouping, with: "")
+            }
+        }
+        return cleaned.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
     private func deleteShifts(_ shiftsToDelete: [Shift]) {
         deletionError = ShiftDeletion.remove(shiftsToDelete, context: modelContext)
     }
@@ -510,6 +607,7 @@ struct EditShiftSheet: View {
     @State private var hoursWorkedInput: String = ""
     @State private var hourlyRateInput: String = ""
     @State private var notesInput: String = ""
+    @State private var includeInInsights = true
     @AppStorage(FeatureKeys.shiftNotes) private var shiftNotesEnabled = false
     @AppStorage(FeatureKeys.hourlyPayEnabled) private var hourlyPayEnabled = true
     @AppStorage(FeatureKeys.receipts) private var receiptFeatures = false
@@ -518,7 +616,78 @@ struct EditShiftSheet: View {
     @State private var isShowingReceiptScanner = false
     @State private var isShowingShareSummary = false
     @State private var saveError: String?
-    
+    /// The shift as it was loaded, so Cancel and swipe-down know whether anything changed.
+    @State private var original: EditSnapshot?
+    @State private var isConfirmingDiscard = false
+    @State private var isConfirmingDelete = false
+    @FocusState private var focusedField: EditField?
+
+    /// The text fields in the order the keyboard's arrows move through them.
+    private enum EditField: Hashable {
+        case credit, cash, tipOut, hours, rate, notes
+    }
+
+    /// Compares what would be saved, not the typed text, so "100" and "100.00" match.
+    private struct EditSnapshot: Equatable {
+        var date: Date
+        var jobID: UUID?
+        var credit, cash, tipOut, hours, rate: AmountKey
+        var notes: String
+        var includeInInsights: Bool
+
+        init(date: Date, jobID: UUID?, credit: String, cash: String, tipOut: String,
+             hours: String, rate: String, notes: String, includeInInsights: Bool) {
+            // To the minute, as the picker shows it: a logged time's seconds aren't an edit.
+            self.date = Date(timeIntervalSinceReferenceDate:
+                (date.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60)
+            self.jobID = jobID
+            self.credit = AmountKey(credit)
+            self.cash = AmountKey(cash)
+            self.tipOut = AmountKey(tipOut)
+            self.hours = AmountKey(hours)
+            self.rate = AmountKey(rate)
+            self.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.includeInInsights = includeInInsights
+        }
+    }
+
+    /// A parsed amount, or the raw text when it can't be parsed (which always counts as a change).
+    private enum AmountKey: Equatable {
+        case value(Double)
+        case invalid(String)
+
+        init(_ text: String) {
+            if let value = TipTrackSiriRules.inputAmount(text) { self = .value(value) } else { self = .invalid(text) }
+        }
+    }
+
+    private var currentSnapshot: EditSnapshot {
+        EditSnapshot(date: shiftDate, jobID: selectedJob?.id, credit: creditInput, cash: cashInput,
+            tipOut: barTipOutInput, hours: hoursWorkedInput, rate: hourlyRateInput, notes: notesInput,
+            includeInInsights: includeInInsights)
+    }
+
+    private var hasChanges: Bool {
+        guard let original else { return false }
+        return receiptChanged || original != currentSnapshot
+    }
+
+    private var showsNotes: Bool { shiftNotesEnabled || !shift.notes.isEmpty }
+
+    private var fieldOrder: [EditField] {
+        var fields: [EditField] = [.credit, .cash, .tipOut, .hours]
+        if hourlyPayEnabled { fields.append(.rate) }
+        if showsNotes { fields.append(.notes) }
+        return fields
+    }
+
+    private func moveFocus(by offset: Int) {
+        guard let current = focusedField, let index = fieldOrder.firstIndex(of: current) else { return }
+        let next = index + offset
+        guard fieldOrder.indices.contains(next) else { return }
+        focusedField = fieldOrder[next]
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -534,7 +703,7 @@ struct EditShiftSheet: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
 
-                Section("Shift Details") {
+                Section {
                     DatePicker("Shift Date", selection: $shiftDate, displayedComponents: [.date, .hourAndMinute])
                     
                     Picker("Job", selection: $selectedJob) {
@@ -544,15 +713,17 @@ struct EditShiftSheet: View {
                                 .foregroundStyle(Color(hex: job.colorHex)).tag(Job?.some(job))
                         }
                     }
-                    
+                } header: {
+                    FormSectionHeader("Shift Details", systemImage: "calendar", color: .blue)
                 }
 
-                Section("Tips") {
+                Section {
                     HStack {
                         Text("Credit Tips")
                         Spacer()
                         TextField("0.00", text: $creditInput)
                             .keyboardType(.decimalPad)
+                            .focused($focusedField, equals: .credit)
                             .multilineTextAlignment(.trailing)
                     }
                     
@@ -561,6 +732,7 @@ struct EditShiftSheet: View {
                         Spacer()
                         TextField("0.00", text: $cashInput)
                             .keyboardType(.decimalPad)
+                            .focused($focusedField, equals: .cash)
                             .multilineTextAlignment(.trailing)
                     }
                     
@@ -569,17 +741,20 @@ struct EditShiftSheet: View {
                         Spacer()
                         TextField("0.00", text: $barTipOutInput)
                             .keyboardType(.decimalPad)
+                            .focused($focusedField, equals: .tipOut)
                             .multilineTextAlignment(.trailing)
                     }
-
+                } header: {
+                    FormSectionHeader("Tips", systemImage: "dollarsign", color: .green)
                 }
 
-                Section("Hours & Pay") {
+                Section {
                     HStack {
                         Text("Hours Worked")
                         Spacer()
                         TextField("Optional", text: $hoursWorkedInput)
                             .keyboardType(.decimalPad)
+                            .focused($focusedField, equals: .hours)
                             .multilineTextAlignment(.trailing)
                     }
 
@@ -589,19 +764,32 @@ struct EditShiftSheet: View {
                             Spacer()
                             TextField("Optional", text: $hourlyRateInput)
                                 .keyboardType(.decimalPad)
+                                .focused($focusedField, equals: .rate)
                                 .multilineTextAlignment(.trailing)
                         }
                     }
+                } header: {
+                    FormSectionHeader("Hours & Pay", systemImage: "clock", color: .orange)
                 }
                 // Keep an existing note editable even after notes are turned off.
-                if shiftNotesEnabled || !shift.notes.isEmpty {
-                    Section("Notes") {
+                if showsNotes {
+                    Section {
                         TextField("Private party, slow night, covered a shift…", text: $notesInput, axis: .vertical)
                             .lineLimit(1...5)
+                            .focused($focusedField, equals: .notes)
+                    } header: {
+                        FormSectionHeader("Notes", systemImage: "note.text", color: .yellow)
                     }
                 }
+                Section {
+                    Toggle("Show in Best Shifts", isOn: $includeInInsights)
+                } header: {
+                    FormSectionHeader("Insights", systemImage: "chart.bar", color: .teal)
+                } footer: {
+                    Text("Turn off to keep an unusual shift off the Best shifts list in Insights. It still counts toward your totals, pace and rankings.")
+                }
                 if receiptFeatures {
-                    Section("Checkout Slip") {
+                    Section {
                         if let receiptImage {
                             Image(uiImage: receiptImage).resizable().scaledToFit().frame(maxHeight: 220)
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -611,7 +799,18 @@ struct EditShiftSheet: View {
                         } label: {
                             Label(receiptImage == nil ? "Attach or Scan Receipt" : "Replace Receipt", systemImage: "doc.viewfinder")
                         }
+                    } header: {
+                        FormSectionHeader("Checkout Slip", systemImage: "doc.text", color: .purple)
                     }
+                }
+                Section {
+                    Button(role: .destructive) {
+                        focusedField = nil
+                        isConfirmingDelete = true
+                    } label: {
+                        Text("Delete Shift").frame(maxWidth: .infinity)
+                    }
+                    .disabled(PrivacyManager.shared.hidden)
                 }
             }
             .listSectionSpacing(.custom(12))
@@ -621,6 +820,8 @@ struct EditShiftSheet: View {
             .navigationTitle("Edit Shift")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
+                // Load once: coming back from the scanner or share sheet must not wipe edits.
+                guard original == nil else { return }
                 shiftDate = shift.date
                 selectedJob = shift.job
                 creditInput = Self.money(shift.creditTip)
@@ -629,7 +830,25 @@ struct EditShiftSheet: View {
                 hoursWorkedInput = shift.hoursWorked.map(Self.decimal) ?? ""
                 hourlyRateInput = shift.hourlyRate > 0 ? Self.money(shift.hourlyRate) : ""
                 notesInput = shift.notes
+                includeInInsights = !shift.hiddenFromInsights
                 receiptImage = ReceiptStore.image(named: shift.receiptImageName)
+                original = EditSnapshot(date: shift.date, jobID: shift.job?.id,
+                    credit: Self.money(shift.creditTip), cash: Self.money(shift.cashTip),
+                    tipOut: Self.money(shift.barTipOut), hours: shift.hoursWorked.map(Self.decimal) ?? "",
+                    rate: shift.hourlyRate > 0 ? Self.money(shift.hourlyRate) : "",
+                    notes: shift.notes, includeInInsights: !shift.hiddenFromInsights)
+            }
+            // Swipe-down can't quietly throw away edits; Cancel asks first instead.
+            .interactiveDismissDisabled(hasChanges)
+            .confirmationDialog("Discard your changes?", isPresented: $isConfirmingDiscard, titleVisibility: .visible) {
+                Button("Discard Changes", role: .destructive) { dismiss() }
+                Button("Keep Editing", role: .cancel) { }
+            }
+            .confirmationDialog("Delete this shift?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
+                Button("Delete Shift", role: .destructive, action: deleteShift)
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("You can restore it from Recently Deleted in Settings.")
             }
             .sheet(isPresented: $isShowingReceiptScanner) {
                 ReceiptScannerView(preferredReportType: ShiftReportType(rawValue: selectedJob?.receiptPOS ?? "") ?? .automatic) { scanned in
@@ -652,7 +871,23 @@ struct EditShiftSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        if hasChanges {
+                            focusedField = nil
+                            isConfirmingDiscard = true
+                        } else {
+                            dismiss()
+                        }
+                    }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Button("Previous Field", systemImage: "chevron.up") { moveFocus(by: -1) }
+                        .disabled(focusedField == fieldOrder.first)
+                    Button("Next Field", systemImage: "chevron.down") { moveFocus(by: 1) }
+                        .disabled(focusedField == fieldOrder.last)
+                    Spacer()
+                    Button("Done") { focusedField = nil }
+                        .fontWeight(.semibold)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -662,13 +897,17 @@ struct EditShiftSheet: View {
                     }
                     .accessibilityLabel("Share Shift Summary")
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        saveChanges()
-                    }
-                    .disabled(PrivacyManager.shared.hidden)
-                }
+                SaveToolbarItem(isDisabled: PrivacyManager.shared.hidden, action: saveChanges)
             }
+        }
+    }
+
+    /// Moves the shift to Recently Deleted, the same as deleting it from History.
+    private func deleteShift() {
+        if let error = ShiftDeletion.remove([shift], context: modelContext) {
+            saveError = error
+        } else {
+            dismiss()
         }
     }
 
@@ -721,11 +960,13 @@ struct EditShiftSheet: View {
         shift.hoursWorked = hours > 0 ? hours : nil
         shift.hourlyRate = rate
         shift.notes = notesInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        shift.hiddenFromInsights = !includeInInsights
         shift.sourceFingerprint = nil
         if let replacementReceipt { shift.receiptImageName = replacementReceipt }
         do {
             try modelContext.save()
             if replacementReceipt != nil { ReceiptStore.remove(named: previousReceipt) }
+            Haptics.success()
             dismiss()
         } catch {
             ReceiptStore.remove(named: replacementReceipt)
@@ -734,4 +975,71 @@ struct EditShiftSheet: View {
         }
     }
 
+}
+
+/// Save in its own prominent glass capsule on iOS 26 and later, apart from Share, so the
+/// main action stands out. Earlier systems keep the standard confirmation button.
+private struct SaveToolbarItem: ToolbarContent {
+    let isDisabled: Bool
+    let action: () -> Void
+
+    var body: some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            // A fixed spacer splits Save from Share; the system draws the prominent glass.
+            // (Hiding the shared background here left Save as white text on nothing.)
+            ToolbarSpacer(.fixed, placement: .confirmationAction)
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save", action: action)
+                    .buttonStyle(.glassProminent)
+                    .tint(.accentColor)
+                    .disabled(isDisabled)
+            }
+        } else {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save", action: action)
+                    .disabled(isDisabled)
+            }
+        }
+    }
+}
+
+
+/// Each shift's searchable text, built once and reused until the shift changes, so typing
+/// in History search stays quick with thousands of shifts.
+@MainActor
+enum ShiftSearchIndex {
+    private struct Signature: Equatable {
+        let date: Date
+        let job: String
+        let notes: String
+        let credit, cash, tipOut, hours, rate: Double
+    }
+
+    private static var cache: [UUID: (signature: Signature, text: String)] = [:]
+
+    static func text(for shift: Shift) -> String {
+        let signature = Signature(date: shift.date, job: shift.job?.name ?? "Unassigned", notes: shift.notes,
+            credit: shift.creditTip, cash: shift.cashTip, tipOut: shift.barTipOut,
+            hours: shift.hoursWorked ?? 0, rate: shift.hourlyRate)
+        if let entry = cache[shift.id], entry.signature == signature { return entry.text }
+        let text = build(shift, job: signature.job)
+        cache[shift.id] = (signature, text)
+        return text
+    }
+
+    /// Job, note, spelled-out date and plain amounts, lowercased, for matching search words.
+    private static func build(_ shift: Shift, job: String) -> String {
+        let words = [
+            job,
+            shift.notes,
+            shift.date.formatted(.dateTime.weekday(.wide).month(.wide).day().year()),
+            shift.date.formatted(.dateTime.month(.abbreviated)),
+        ]
+        // Both "12.50" and the local style (e.g. "12,50"), without thousands separators.
+        let amounts = [shift.totalEarnings, shift.creditTip, shift.cashTip].flatMap { amount in
+            [String(format: "%.2f", amount),
+             amount.formatted(.number.precision(.fractionLength(2)).grouping(.never))]
+        }
+        return (words + amounts).joined(separator: " ").lowercased()
+    }
 }

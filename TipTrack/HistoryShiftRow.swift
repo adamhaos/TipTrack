@@ -133,6 +133,7 @@ private struct ShiftQuickActions: ViewModifier {
         modelContext.insert(copy)
         do {
             try modelContext.save()
+            Haptics.success()
         } catch {
             modelContext.rollback()
             saveError = "The shift could not be duplicated. Please try again. \(error.localizedDescription)"

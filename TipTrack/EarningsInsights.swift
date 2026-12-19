@@ -7,6 +7,9 @@ nonisolated struct EarningsRecord: Sendable, Identifiable {
     let hours: Double?
     let jobID: UUID?
     let jobName: String
+    var notes: String = ""
+    /// Kept out of best-shift picks only; still counted in every total and average.
+    var isHidden: Bool = false
 }
 
 nonisolated enum EarningsInsights {

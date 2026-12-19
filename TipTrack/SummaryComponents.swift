@@ -42,7 +42,7 @@ enum CardTurn {
             return
         }
         let direction: Double = forward ? 1 : -1
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.tap()
         withAnimation(.easeIn(duration: 0.18)) {
             turn.wrappedValue = -90 * direction
         } completion: {
@@ -63,7 +63,7 @@ enum CardTurn {
     /// just change.
     @MainActor
     static func switchInPlace(_ change: () -> Void) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.tap()
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction, change)
@@ -79,7 +79,18 @@ extension View {
     /// taps and vertical scrolling, and ignores drags that are mostly up or down.
     func periodSwipe(canGoForward: Bool = true, onPrevious: @escaping () -> Void,
                      onNext: @escaping () -> Void) -> some View {
-        simultaneousGesture(
+        overlay(alignment: .leading) {
+            PeriodArrowTab(systemImage: "chevron.backward", isEnabled: true, action: onPrevious)
+                .accessibilityLabel("Previous period")
+                // Centre the tab on the card's edge so half of it sits outside.
+                .offset(x: -PeriodArrowTab.hitSize / 2)
+        }
+        .overlay(alignment: .trailing) {
+            PeriodArrowTab(systemImage: "chevron.forward", isEnabled: canGoForward, action: onNext)
+                .accessibilityLabel("Next period")
+                .offset(x: PeriodArrowTab.hitSize / 2)
+        }
+        .simultaneousGesture(
             DragGesture(minimumDistance: 20)
                 .onEnded { value in
                     switch CalendarNavigation.swipe(width: value.translation.width,
@@ -87,7 +98,7 @@ extension View {
                         predictedWidth: value.predictedEndTranslation.width) {
                     case .next?:
                         if canGoForward { onNext() }
-                        else { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.5) }
+                        else { Haptics.blocked() }
                     case .previous?: onPrevious()
                     case nil: break
                     }
@@ -99,14 +110,94 @@ extension View {
     /// shape only, so the card's text isn't rendered offscreen to draw it.
     func dashboardCardBackground(colorful: Bool) -> some View {
         background {
-            RoundedRectangle(cornerRadius: 18)
+            RoundedRectangle(cornerRadius: CardStyle.cornerRadius)
                 .fill(Color(UIColor.secondarySystemGroupedBackground))
                 .shadow(color: Color.black.opacity(0.04), radius: 6, x: 0, y: 3)
         }
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(
+        .overlay(RoundedRectangle(cornerRadius: CardStyle.cornerRadius).strokeBorder(
             colorful ? Color.accentColor.opacity(0.42) : Color.primary.opacity(0.13),
-            lineWidth: colorful ? 1.5 : 1.25
+            lineWidth: CardStyle.lineWidth
         ))
+    }
+}
+
+/// The app's haptic vocabulary, so the same kind of action feels the same everywhere.
+@MainActor
+enum Haptics {
+    /// Small moves: changing a period or day, typing on the keypad, hiding or showing a shift.
+    static func tap() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    /// Something was saved, logged, duplicated or restored.
+    static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+    /// Shifts were moved to Recently Deleted.
+    static func delete() { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+    /// An action that can't go any further, like swiping past the current week.
+    static func blocked() { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.5) }
+}
+
+/// The one outline every card shares, so corners and borders match across screens.
+/// strokeBorder keeps the line inside the shape, so a containing row can't shave it.
+enum CardStyle {
+    static let cornerRadius: CGFloat = 18
+    static let lineWidth: CGFloat = 1.5
+}
+
+/// A form section title with a small tinted icon, matching the job-icon style.
+struct FormSectionHeader: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+    let color: Color
+    @ScaledMetric(relativeTo: .footnote) private var badge: CGFloat = 20
+
+    init(_ title: LocalizedStringKey, systemImage: String, color: Color) {
+        self.title = title
+        self.systemImage = systemImage
+        self.color = color
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: systemImage)
+                .font(.system(size: badge * 0.5, weight: .bold))
+                .foregroundStyle(color)
+                .frame(width: badge, height: badge)
+                .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: badge * 0.3, style: .continuous))
+                .accessibilityHidden(true)
+            Text(title)
+        }
+    }
+}
+
+/// A small capsule tab that straddles a stats card's side edge. It shares the card's
+/// fill and border so it reads as part of the card, yet stands out past its edge.
+struct PeriodArrowTab: View {
+    @Environment(\.tipTrackColorful) private var colorful
+    static let hitSize: CGFloat = 44
+
+    let systemImage: String
+    let isEnabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.secondary)
+                .opacity(isEnabled ? 1 : 0.35)
+                .frame(width: 20, height: 34)
+                .background {
+                    Capsule()
+                        .fill(Color(UIColor.secondarySystemGroupedBackground))
+                        .shadow(color: .black.opacity(0.08), radius: 3, x: 0, y: 1)
+                }
+                .overlay(Capsule().strokeBorder(
+                    colorful ? Color.accentColor.opacity(0.42) : Color.primary.opacity(0.13),
+                    lineWidth: CardStyle.lineWidth
+                ))
+                .frame(width: Self.hitSize, height: Self.hitSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
     }
 }
 
@@ -333,7 +424,7 @@ struct MonthlyStatsCard: View {
         // A long amount's scroller must not take a drag mid-turn (it crashed UIKit).
         .scrollDisabled(turn != 0)
         .cardTurn(turn)
-        .contentShape(RoundedRectangle(cornerRadius: 18))
+        .contentShape(RoundedRectangle(cornerRadius: CardStyle.cornerRadius))
         .onTapGesture(perform: onOpenHistory)
         .periodSwipe(canGoForward: canGoForward,
             onPrevious: { slide(to: .leading, onPreviousMonth) },
@@ -527,7 +618,7 @@ struct CustomNumpadView: View {
                 HStack(spacing: 8) {
                     ForEach(row, id: \.self) { key in
                         Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Haptics.tap()
                             onKeyPress(key)
                         } label: {
                             Text(key)

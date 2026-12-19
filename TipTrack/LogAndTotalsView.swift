@@ -624,8 +624,8 @@ struct LogAndTotalsView: View {
         .accessibilityHint("Share TipTrack3r")
     }
 
-    /// Picks which job the dashboard stats show. Sits beside the Calendar button (only with two
-    /// or more jobs) so the toolbar is balanced around the centered title. The icon fills in
+    /// Picks which job the dashboard stats show. Sits after the Calendar button, at the far
+    /// right (only with two or more jobs). The icon fills in
     /// the job's color while a single job is showing, and the cards name it.
     private var statsJobMenu: some View {
         Menu {
@@ -668,7 +668,8 @@ struct LogAndTotalsView: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // Gear and History share the left; job filter and Calendar the right.
+                // Settings and History on the left; Calendar, then the job filter, on the right.
+                // History and Calendar are drawn heavier so the two main destinations stand out.
                 ToolbarItemGroup(placement: .topBarLeading) {
                     Button {
                         presentSettings()
@@ -684,6 +685,7 @@ struct LogAndTotalsView: View {
                             presentHistory()
                         } label: {
                             Image(systemName: "clock.arrow.circlepath")
+                                .fontWeight(.semibold)
                                 .foregroundStyle(isFormExpanded ? Color.gray : (colorfulTheme ? Color.orange : Color.accentColor))
                         }
                             .disabled(isFormExpanded)
@@ -693,18 +695,19 @@ struct LogAndTotalsView: View {
             }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if jobs.count > 1 { statsJobMenu }
                     // On a wide iPad the calendar is always open in the side pane.
                     if !isWideLayout {
                         Button {
                             presentCalendar()
                         } label: {
                             Image(systemName: "calendar")
+                                .fontWeight(.semibold)
                                 .foregroundStyle(isFormExpanded ? Color.gray : (colorfulTheme ? Color.cyan : Color.accentColor))
                         }
                             .disabled(isFormExpanded)
                             .accessibilityLabel("Shift Calendar")
                     }
+                    if jobs.count > 1 { statsJobMenu }
                 }
             }
             .sheet(isPresented: $isAddingFirstJob) {
@@ -1420,7 +1423,7 @@ struct LogAndTotalsView: View {
     private func adjustDate(by days: Int) {
         if let newDate = Calendar.current.date(byAdding: .day, value: days, to: selectedDate) {
             selectedDate = newDate
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Haptics.tap()
         }
     }
 
@@ -1437,8 +1440,8 @@ struct LogAndTotalsView: View {
 
         // The card's turn animates this; animating it again here makes the new
         // amounts fade in while the card is edge-on, leaving them stuck grayed out.
+        // No haptic here: CardTurn already gave one for this move.
         selectedWeekStart = newWeek
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     private func moveSelectedMonth(by value: Int) {
@@ -1454,7 +1457,6 @@ struct LogAndTotalsView: View {
 
         // See moveSelectedWeek: the card's turn animates this.
         selectedMonth = newMonth
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     private func handleNumpadInput(_ key: String) {
@@ -1547,7 +1549,7 @@ struct LogAndTotalsView: View {
                 cashRain = ShiftCashRain()
             }
 
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            Haptics.success()
 
             creditInput = ""
             cashInput = ""
@@ -1704,7 +1706,7 @@ struct LogAndTotalsView: View {
         withAnimation {
             undoableShift = nil
         }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Haptics.delete()
     }
 }
 
@@ -1737,8 +1739,9 @@ private struct FirstJobCard: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.primary.opacity(0.13), lineWidth: 1.25))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: CardStyle.cornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: CardStyle.cornerRadius)
+            .strokeBorder(Color.primary.opacity(0.13), lineWidth: CardStyle.lineWidth))
     }
 }
 
