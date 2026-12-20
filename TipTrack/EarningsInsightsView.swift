@@ -5,7 +5,7 @@ extension Shift {
     var earningsRecord: EarningsRecord {
         EarningsRecord(id: id, date: date, earnings: totalEarnings, hours: hoursWorked,
             jobID: job?.id, jobName: job?.name ?? "Unassigned", notes: notes, isHidden: hiddenFromInsights,
-            creditTips: creditTip, cashTips: cashTip, tipOut: barTipOut, wages: basePay)
+            creditTips: creditTip, cashTips: cashTip, tipOut: barTipOut, wages: basePay, tags: tagList)
     }
 }
 
@@ -16,6 +16,8 @@ struct EarningsInsightsView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var shiftToEdit: Shift?
+    /// The year the "This year" card shows; nil means the newest year with shifts.
+    @State private var chosenYear: Int?
     @Query private var jobs: [Job]
     @Query(filter: #Predicate<Shift> { $0.deletedAt == nil }, sort: \Shift.date, order: .reverse) private var shifts: [Shift]
 
@@ -82,6 +84,8 @@ struct EarningsInsightsView: View {
                 }
                 rankingSection("Best jobs · per hour", records: records, byWeekday: false, calendar: calendar)
                 rankingSection("Best weekdays · per hour", records: records, byWeekday: true, calendar: calendar)
+                tagRankingSection(records)
+                yearSection(records, calendar: calendar)
                 if !hidden.isEmpty {
                     Section {
                         ForEach(hidden) { shift in
@@ -247,6 +251,143 @@ struct EarningsInsightsView: View {
         }
     }
 
+    /// Tags ranked by hourly rate; hidden until some timed shift has a tag.
+    @ViewBuilder
+    private func tagRankingSection(_ records: [EarningsRecord]) -> some View {
+        let ranks = Array(EarningsInsights.tagRankings(records).prefix(5))
+        if !ranks.isEmpty {
+            let top = ranks.first?.hourly ?? 0
+            Section("Tags · per hour") {
+                ForEach(Array(ranks.enumerated()), id: \.element.id) { index, rank in
+                    NavigationLink(value: RankSelection(id: rank.id, name: rank.name, byWeekday: false, isTag: true)) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "tag.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.accentColor.opacity(0.12), in: Circle())
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(rank.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                    Text(confidence(rank.count, noun: "timed shift"))
+                                        .font(.caption2).foregroundStyle(rank.count < 3 ? Color.orange : Color.secondary)
+                                }
+                                Spacer()
+                                Text("\(rank.hourly.formatted(.currency(code: "USD")))/hr").font(.subheadline.bold()).monospacedDigit()
+                            }
+                            RankBar(fraction: top > 0 ? rank.hourly / top : 0, tint: .accentColor)
+                        }
+                    }
+                    .accessibilityHint("Shows the shifts behind this ranking")
+                    .id(index == 0 ? AnyHashable(InsightsSection.bestTags) : AnyHashable("tag-\(rank.id)"))
+                }
+            }
+        }
+    }
+
+    /// Year-to-date totals with a year switcher, compared with the same point last year.
+    @ViewBuilder
+    private func yearSection(_ records: [EarningsRecord], calendar: Calendar) -> some View {
+        let years = EarningsInsights.years(records, calendar: calendar)
+        let year = chosenYear.flatMap { years.contains($0) ? $0 : nil } ?? years.first
+        if let year, let summary = EarningsInsights.yearSummary(records, year: year, now: Date(), calendar: calendar) {
+            let index = years.firstIndex(of: year) ?? 0
+            let isCurrent = year == calendar.component(.year, from: Date())
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(isCurrent ? "YEAR TO DATE" : "FULL YEAR")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                Text(summary.earnings, format: .currency(code: "USD"))
+                                    .font(.system(.title2, design: .rounded, weight: .bold))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                Image(systemName: "info.circle")
+                                    .font(.footnote)
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .explainsTotal(String(year)) {
+                                EarningsInsights.yearRecords(records, year: year, calendar: calendar)
+                            }
+                        }
+                        Spacer()
+                        if let last = summary.lastYearSamePoint, last > 0 {
+                            let change = (summary.earnings - last) / last
+                            Label(EarningsInsights.percent(abs(change)), systemImage: change >= 0 ? "arrow.up.right" : "arrow.down.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(change >= 0 ? Color.green : Color.orange)
+                                .accessibilityLabel("\(change >= 0 ? "Up" : "Down") \(EarningsInsights.percent(abs(change))) from \(year - 1)")
+                        }
+                    }
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                        GridRow {
+                            yearStat("Credit", summary.credit.formatted(.currency(code: "USD")))
+                            yearStat("Net cash", (summary.cash - summary.tipOut).formatted(.currency(code: "USD")))
+                            yearStat("Tip-out", summary.tipOut.formatted(.currency(code: "USD")))
+                        }
+                        GridRow {
+                            yearStat("Shifts", "\(summary.shifts)")
+                            yearStat("Hours", summary.hours.formatted(.number.precision(.fractionLength(0...1))))
+                            yearStat("Per hour", summary.hourly.map { $0.formatted(.currency(code: "USD")) } ?? "—")
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Averaging \(summary.averagePerShift.formatted(.currency(code: "USD"))) a shift")
+                        if let best = summary.bestMonth {
+                            Text("Best month: \(best.start.formatted(.dateTime.month(.wide))), \(best.total.formatted(.currency(code: "USD")))")
+                        }
+                        if let last = summary.lastYearSamePoint {
+                            Text(isCurrent
+                                ? "\(String(year - 1)) at this point: \(last.formatted(.currency(code: "USD")))"
+                                : "\(String(year - 1)): \(last.formatted(.currency(code: "USD")))")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+                .id(InsightsSection.thisYear)
+                .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { value in
+                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                    let next = value.translation.width < 0 ? index - 1 : index + 1
+                    if years.indices.contains(next) { chosenYear = years[next] }
+                })
+            } header: {
+                HStack {
+                    Text(isCurrent ? "This year" : "Year")
+                    Spacer()
+                    Menu {
+                        Picker("Year", selection: Binding(get: { year }, set: { chosenYear = $0 })) {
+                            ForEach(years, id: \.self) { Text(String($0)).tag($0) }
+                        }
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text(String(year))
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                        }
+                        .font(.footnote.weight(.semibold))
+                    }
+                    .disabled(years.count < 2)
+                    .accessibilityLabel("Year, \(String(year))")
+                }
+            }
+        }
+    }
+
+    private func yearStat(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            Text(value).font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     /// The week's pace as a tinted card: green when ahead of usual, orange when behind.
     private func paceCard(_ comparison: EarningsInsights.Comparison) -> some View {
         let difference = comparison.current - comparison.usual
@@ -362,6 +503,8 @@ private struct RankSelection: Hashable {
     let id: String
     let name: String
     let byWeekday: Bool
+    /// A tag ranking: the id is the tag, lowercased.
+    var isTag = false
 }
 
 /// The timed shifts that make up one ranking, newest first. Queries for itself so edits and
@@ -376,6 +519,7 @@ private struct RankedShiftsView: View {
         let now = Date()
         return shifts.filter { shift in
             guard shift.date <= now, (shift.hoursWorked ?? 0) > 0 else { return false }
+            if selection.isTag { return shift.tagList.contains { $0.lowercased() == selection.id } }
             return selection.byWeekday
                 ? String(calendar.component(.weekday, from: shift.date)) == selection.id
                 : (shift.job?.id.uuidString ?? "unassigned") == selection.id

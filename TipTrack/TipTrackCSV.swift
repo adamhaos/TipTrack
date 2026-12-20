@@ -1,7 +1,9 @@
 import Foundation
 
 enum TipTrackCSV {
-    static let header = "Date,Job,Credit Tips,Cash Tips,Bar Tip Out,Net Cash,Total Earnings,Hours Worked,Hourly Rate,Notes"
+    /// The 1.7 columns (Tags, Start Time, End Time, Break Minutes) come last, so older files,
+    /// which stop at Notes, still import the same way.
+    static let header = "Date,Job,Credit Tips,Cash Tips,Bar Tip Out,Net Cash,Total Earnings,Hours Worked,Hourly Rate,Notes,Tags,Start Time,End Time,Break Minutes"
 
     struct Row: Identifiable {
         let id = UUID()
@@ -13,6 +15,10 @@ enum TipTrackCSV {
         let hoursWorked: Double?
         let hourlyRate: Double
         var notes: String = ""
+        var tags: String = ""
+        var startTime: Date?
+        var endTime: Date?
+        var breakMinutes: Int = 0
     }
 
     struct ParseResult {
@@ -46,7 +52,11 @@ enum TipTrackCSV {
                 amount(shift.totalEarnings),
                 hoursWorkedText,
                 precise(shift.hourlyRate),
-                quotedField(shift.notes)
+                quotedField(shift.notes),
+                quotedField(shift.tags),
+                shift.startTime.map(formatter.string(from:)) ?? "",
+                shift.endTime.map(formatter.string(from:)) ?? "",
+                shift.breakMinutes > 0 ? String(shift.breakMinutes) : ""
             ]
             lines.append(values.joined(separator: ","))
         }
@@ -58,6 +68,9 @@ enum TipTrackCSV {
         let normalizedText = text.replacingOccurrences(of: "\u{FEFF}", with: "")
         var rows: [Row] = []
         var rejectedRowCount = 0
+        // The 1.7 columns are read only from files whose header names them, so an older or
+        // hand-edited file with other columns after Notes imports exactly as it used to.
+        var hasExtraColumns = false
 
         for rawLine in records(in: normalizedText) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -68,6 +81,8 @@ enum TipTrackCSV {
                 continue
             }
             if fields.first?.caseInsensitiveCompare("Date") == .orderedSame {
+                let names = fields.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                hasExtraColumns = names.count >= 14 && Array(names[10...13]) == ["tags", "start time", "end time", "break minutes"]
                 continue
             }
 
@@ -101,6 +116,19 @@ enum TipTrackCSV {
                 continue
             }
 
+            // Extra columns are optional: anything missing or unreadable is simply left empty.
+            func extra(_ index: Int) -> String {
+                hasExtraColumns && fields.count > index ? fields[index].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            }
+            // Times come as a valid pair or not at all; the shift itself always imports.
+            var startTime = parseDate(extra(11))
+            var endTime = parseDate(extra(12))
+            if startTime == nil || endTime == nil || !ShiftTimes.isValid(start: startTime!, end: endTime!) {
+                startTime = nil
+                endTime = nil
+            }
+            let breakMinutes = Int(extra(13)).map { min(max($0, 0), 24 * 60) } ?? 0
+
             rows.append(
                 Row(
                     date: date,
@@ -110,7 +138,11 @@ enum TipTrackCSV {
                     barTipOut: tipOut,
                     hoursWorked: hoursWorked,
                     hourlyRate: hourlyRate,
-                    notes: fields.count > 9 ? unescapedFormula(fields[9].trimmingCharacters(in: .whitespacesAndNewlines)) : ""
+                    notes: fields.count > 9 ? unescapedFormula(fields[9].trimmingCharacters(in: .whitespacesAndNewlines)) : "",
+                    tags: ShiftTags.encode(unescapedFormula(extra(10)).components(separatedBy: ",")),
+                    startTime: startTime,
+                    endTime: endTime,
+                    breakMinutes: breakMinutes
                 )
             )
         }

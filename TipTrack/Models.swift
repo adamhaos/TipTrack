@@ -93,9 +93,20 @@ final class Shift {
     var notes: String = ""
     /// Kept off the Best shifts list in Insights; still counted in every total, pace and ranking.
     var hiddenFromInsights: Bool = false
+    // Added in 1.7. Each has a default so older stores, iCloud records and the Watch and Siri
+    // paths load and save exactly as before; nothing here is ever required.
+    /// Tags such as "patio, double", kept tidy by ShiftTags; empty when there are none.
+    var tags: String = ""
+    /// When the shift started and ended, if the person entered times. The end can be the next day.
+    var startTime: Date?
+    var endTime: Date?
+    /// Unpaid break taken off the time between start and end.
+    var breakMinutes: Int = 0
 
     @Relationship
     var job: Job?
+
+    var tagList: [String] { ShiftTags.list(tags) }
     
     var netCash: Double {
         cashTip - barTipOut

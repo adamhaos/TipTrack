@@ -34,6 +34,23 @@ struct HistoryShiftRow: View {
                     }
                 }
                 workDetails
+                if let start = shift.startTime, let end = shift.endTime {
+                    Label(ShiftTimesRow.label(start: start, end: end, breakMinutes: shift.breakMinutes), systemImage: "clock")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .labelStyle(.titleAndIcon)
+                }
+                if !shift.tags.isEmpty {
+                    HStack(spacing: 4) {
+                        Image(systemName: "tag")
+                            .accessibilityHidden(true)
+                        Text(shift.tagList.joined(separator: " · "))
+                            .lineLimit(1)
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(jobColor)
+                    .accessibilityLabel("Tags: \(shift.tagList.joined(separator: ", "))")
+                }
                 if !shift.notes.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Image(systemName: "note.text")
@@ -130,6 +147,10 @@ private struct ShiftQuickActions: ViewModifier {
         let copy = Shift(date: shift.date, creditTip: shift.creditTip, cashTip: shift.cashTip,
             barTipOut: shift.barTipOut, hoursWorked: shift.hoursWorked, hourlyRate: shift.hourlyRate,
             notes: shift.notes, job: shift.job)
+        copy.tags = shift.tags
+        copy.startTime = shift.startTime
+        copy.endTime = shift.endTime
+        copy.breakMinutes = shift.breakMinutes
         modelContext.insert(copy)
         do {
             try modelContext.save()

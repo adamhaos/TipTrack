@@ -14,6 +14,7 @@ nonisolated struct EarningsRecord: Sendable, Identifiable {
     var cashTips: Double = 0
     var tipOut: Double = 0
     var wages: Double = 0
+    var tags: [String] = []
 
     var hourly: Double? {
         guard let hours, hours > 0 else { return nil }
@@ -23,14 +24,14 @@ nonisolated struct EarningsRecord: Sendable, Identifiable {
 
 /// The part of Insights a dashboard line or post-save note opens to.
 nonisolated enum InsightsSection: String, Sendable, Hashable {
-    case pace, bestShifts, bestJobs, bestWeekdays
+    case pace, bestShifts, bestJobs, bestWeekdays, bestTags, thisYear
 }
 
 /// One short, true sentence about the person's earnings, for the dashboard or after a save.
 nonisolated struct DashboardInsight: Sendable, Equatable, Identifiable {
     enum Kind: String, Sendable {
         case pace, hoursVsLastWeek, hourlyVsAverage, bestWeekday, bestJob, bestShiftThisMonth
-        case cashShare, averagePerShift, monthVsLastMonth, biggestRecentShift, tipOutShare
+        case cashShare, averagePerShift, monthVsLastMonth, biggestRecentShift, tipOutShare, tagEdge
         case personalBest, weekdayRank, bestHourlyThisMonth, biggestThisMonth
     }
     let kind: Kind
@@ -139,6 +140,86 @@ nonisolated enum EarningsInsights {
     }
 
     /// Every insight with enough data behind it right now; the dashboard rotates through these.
+    /// Hourly rate by tag; a shift with two tags counts toward both.
+    static func tagRankings(_ records: [EarningsRecord]) -> [Ranking] {
+        var groups: [String: [EarningsRecord]] = [:]
+        var names: [String: String] = [:]
+        for record in records where (record.hours ?? 0) > 0 {
+            for tag in record.tags {
+                let key = tag.lowercased()
+                groups[key, default: []].append(record)
+                if names[key] == nil { names[key] = tag }
+            }
+        }
+        return groups.map { key, values in
+            Ranking(id: key, name: names[key] ?? key, earnings: values.reduce(0) { $0 + $1.earnings },
+                hours: values.reduce(0) { $0 + ($1.hours ?? 0) }, count: values.count)
+        }.sorted { $0.hourly == $1.hourly ? $0.id < $1.id : $0.hourly > $1.hourly }
+    }
+
+    /// The tag whose timed shifts beat the other timed shifts by the most per hour, with
+    /// at least three shifts on each side and a gap of $2/hr or more.
+    static func tagEdge(_ records: [EarningsRecord]) -> (name: String, difference: Double)? {
+        let timed = records.filter { ($0.hours ?? 0) > 0 }
+        var best: (name: String, difference: Double)?
+        for rank in tagRankings(timed) where rank.count >= 3 {
+            let others = timed.filter { !$0.tags.contains { $0.lowercased() == rank.id } }
+            guard others.count >= 3, let otherRate = hourlyRate(others) else { continue }
+            let difference = rank.hourly - otherRate
+            if difference >= 2, difference > (best?.difference ?? 0) { best = (rank.name, difference) }
+        }
+        return best
+    }
+
+    struct YearSummary: Equatable {
+        let year: Int
+        let earnings: Double
+        /// Credit tips plus wages.
+        let credit: Double
+        let cash: Double
+        let tipOut: Double
+        let shifts: Int
+        let hours: Double
+        let hourly: Double?
+        let averagePerShift: Double
+        let bestMonth: (start: Date, total: Double)?
+        /// Last year's earnings up to the same day (the whole year, for a finished year).
+        let lastYearSamePoint: Double?
+
+        static func == (lhs: YearSummary, rhs: YearSummary) -> Bool {
+            lhs.year == rhs.year && lhs.earnings == rhs.earnings && lhs.shifts == rhs.shifts
+                && lhs.lastYearSamePoint == rhs.lastYearSamePoint && lhs.bestMonth?.start == rhs.bestMonth?.start
+        }
+    }
+
+    /// Years with logged shifts, newest first.
+    static func years(_ records: [EarningsRecord], calendar: Calendar) -> [Int] {
+        Set(records.map { calendar.component(.year, from: $0.date) }).sorted(by: >)
+    }
+
+    static func yearRecords(_ records: [EarningsRecord], year: Int, calendar: Calendar) -> [EarningsRecord] {
+        records.filter { calendar.component(.year, from: $0.date) == year }
+    }
+
+    static func yearSummary(_ allRecords: [EarningsRecord], year: Int, now: Date, calendar: Calendar) -> YearSummary? {
+        let records = yearRecords(allRecords, year: year, calendar: calendar)
+        guard !records.isEmpty else { return nil }
+        let months = Dictionary(grouping: records) { calendar.dateInterval(of: .month, for: $0.date)?.start ?? $0.date }
+            .map { (start: $0.key, total: total($0.value)) }
+        let best = months.count >= 2 ? months.max { $0.total == $1.total ? $0.start > $1.start : $0.total < $1.total } : nil
+        // The same point last year: up to today's date a year ago, or all of it for a past year.
+        var lastYear = yearRecords(allRecords, year: year - 1, calendar: calendar)
+        if year == calendar.component(.year, from: now), let yearAgo = calendar.date(byAdding: .year, value: -1, to: now) {
+            lastYear = lastYear.filter { $0.date <= yearAgo }
+        }
+        let credit = records.reduce(0) { $0 + $1.creditTips + $1.wages }
+        return YearSummary(year: year, earnings: total(records), credit: credit,
+            cash: records.reduce(0) { $0 + $1.cashTips }, tipOut: records.reduce(0) { $0 + $1.tipOut },
+            shifts: records.count, hours: hours(records), hourly: hourlyRate(records),
+            averagePerShift: total(records) / Double(records.count), bestMonth: best,
+            lastYearSamePoint: lastYear.isEmpty ? nil : total(lastYear))
+    }
+
     static func dashboardInsights(_ allRecords: [EarningsRecord], now: Date, calendar: Calendar) -> [DashboardInsight] {
         let records = allRecords.filter { $0.date <= now }
         guard records.count >= 3,
@@ -237,6 +318,9 @@ nonisolated enum EarningsInsights {
             if recent.count >= 3, let biggest = recent.max(by: { $0.earnings < $1.earnings }) {
                 add(.biggestRecentShift, "Biggest recent shift: \(money(biggest.earnings)) on \(biggest.date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))", .bestShifts)
             }
+        }
+        if let edge = tagEdge(records) {
+            add(.tagEdge, "\(edge.name) shifts average \(money(edge.difference))/hr more", .bestTags)
         }
         return insights
     }

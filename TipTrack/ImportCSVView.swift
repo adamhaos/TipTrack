@@ -229,6 +229,10 @@ struct ImportCSVView: View {
                     notes: row.notes,
                     job: job)
             imported.sourceFingerprint = TipTrackCSV.fingerprint(row)
+            imported.tags = row.tags
+            imported.startTime = row.startTime
+            imported.endTime = row.endTime
+            imported.breakMinutes = row.breakMinutes
             modelContext.insert(imported)
         }
 

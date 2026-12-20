@@ -25,6 +25,7 @@ final class SettingsSync {
         "preShiftReminderMinutes", FeatureKeys.liveTimer, FeatureKeys.onboarding, FeatureKeys.weekStart,
         FeatureKeys.theme, FeatureKeys.customAccent, FeatureKeys.duplicateProtection,
         FeatureKeys.hourlyPayEnabled, FeatureKeys.shiftNotes, FeatureKeys.alwaysShowInsightsLabel,
+        FeatureKeys.shiftTags, FeatureKeys.shiftTimes, FeatureKeys.dayEndsAt,
         FeatureKeys.hourlyRate, FeatureKeys.watchShowEarnings, FeatureKeys.watchShowTotals,
         FeatureKeys.watchShowLiveTimer, "automaticJobSelection", "insightsDiscoveryCount",
         "onboarding.completed",

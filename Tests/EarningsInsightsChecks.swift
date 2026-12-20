@@ -80,6 +80,39 @@ struct EarningsInsightsChecks {
         precondition(EarningsInsights.postSaveInsight(for: plainFriday.id, in: history + [plainFriday], calendar: calendar) == nil)
         let lonely = record(date(12, 11), 900, 6)
         precondition(EarningsInsights.postSaveInsight(for: lonely.id, in: [lonely], calendar: calendar) == nil)
-        print("Insights checks passed: weighted hourly rankings, untimed shifts, comparable days, missing history, DST, dashboard insights, personal bests, and post-save notes.")
+        // Tags: per-hour rankings and the "patio pays more" line, only with enough on both sides.
+        func tagged(_ day: Int, _ earnings: Double, _ hours: Double, _ tags: [String]) -> EarningsRecord {
+            var r = record(date(11, day), earnings, hours)
+            r.tags = tags
+            return r
+        }
+        let tagRecords = [tagged(2, 300, 6, ["Patio"]), tagged(3, 330, 6, ["patio", "Double"]), tagged(4, 270, 6, ["Patio"]),
+            tagged(5, 180, 6, []), tagged(6, 210, 6, ["Double"]), tagged(9, 150, 6, []), tagged(10, 100, 6, [])]
+        let tagRanks = EarningsInsights.tagRankings(tagRecords)
+        precondition(tagRanks.first?.name == "Patio" && tagRanks.first?.count == 3 && tagRanks.first?.hourly == 50)
+        precondition(tagRanks.count == 2)
+        let edge = EarningsInsights.tagEdge(tagRecords)!
+        precondition(edge.name == "Patio" && abs(edge.difference - (50 - 640.0 / 24)) < 0.001)
+        precondition(EarningsInsights.tagEdge(Array(tagRecords.prefix(4))) == nil)
+
+        // Year summary: totals, best month, and last year up to the same day.
+        func on(_ year: Int, _ month: Int, _ day: Int) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
+        }
+        var y1 = EarningsRecord(id: UUID(), date: on(2026, 1, 5), earnings: 200, hours: 5, jobID: jobA, jobName: "A")
+        y1.creditTips = 150; y1.cashTips = 60; y1.tipOut = 10
+        let y2 = EarningsRecord(id: UUID(), date: on(2026, 3, 5), earnings: 500, hours: nil, jobID: jobA, jobName: "A")
+        let old1 = EarningsRecord(id: UUID(), date: on(2025, 2, 1), earnings: 100, hours: 4, jobID: jobA, jobName: "A")
+        let old2 = EarningsRecord(id: UUID(), date: on(2025, 8, 1), earnings: 900, hours: 4, jobID: jobA, jobName: "A")
+        let yearRecords = [y1, y2, old1, old2]
+        precondition(EarningsInsights.years(yearRecords, calendar: calendar) == [2026, 2025])
+        let ytd = EarningsInsights.yearSummary(yearRecords, year: 2026, now: on(2026, 6, 1), calendar: calendar)!
+        precondition(ytd.earnings == 700 && ytd.shifts == 2 && ytd.hourly == 40 && ytd.averagePerShift == 350)
+        precondition(ytd.credit == 150 && ytd.cash == 60 && ytd.tipOut == 10)
+        precondition(ytd.bestMonth?.total == 500 && ytd.lastYearSamePoint == 100)
+        let past = EarningsInsights.yearSummary(yearRecords, year: 2025, now: on(2026, 6, 1), calendar: calendar)!
+        precondition(past.earnings == 1000 && past.lastYearSamePoint == nil)
+        precondition(EarningsInsights.yearSummary(yearRecords, year: 2020, now: on(2026, 6, 1), calendar: calendar) == nil)
+        print("Insights checks passed: weighted hourly rankings, untimed shifts, comparable days, missing history, DST, dashboard insights, personal bests, post-save notes, tags, and yearly totals.")
     }
 }

@@ -22,6 +22,7 @@ struct WeeklyHistoryView: View {
     @State private var selectedWeekForBreakdown: (key: String, date: Date, shifts: [Shift])? = nil
     @State private var searchText = ""
     @State private var shiftToEdit: Shift?
+    @State private var yearToShow: YearGroup?
     @FocusState private var isSearchFocused: Bool
     
     private var columns: [GridItem] {
@@ -68,6 +69,14 @@ struct WeeklyHistoryView: View {
         }.sorted { $0.date > $1.date }
     }
     
+    /// Every year with shifts, newest first.
+    private var yearlyGroups: [YearGroup] {
+        let cal = Calendar.current
+        return Dictionary(grouping: shifts) { cal.component(.year, from: $0.date) }
+            .map { YearGroup(year: $0.key, shifts: $0.value) }
+            .sorted { $0.year > $1.year }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -232,6 +241,25 @@ struct WeeklyHistoryView: View {
                             }
                             .padding(.horizontal)
                         }
+
+                        if isExpanded && !yearlyGroups.isEmpty {
+                            Text("Years")
+                                .font(.headline)
+                                .bold()
+                                .padding(.horizontal)
+                                .padding(.top, 10)
+
+                            VStack(spacing: 12) {
+                                ForEach(yearlyGroups) { year in
+                                    Button { yearToShow = year } label: {
+                                        YearCardLabel(year: year)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityHint("Shows this year by month")
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
                         }
                     }
                     .padding(.vertical, isExpanded ? 12 : 8)
@@ -243,6 +271,7 @@ struct WeeklyHistoryView: View {
             .scrollDisabled(!isExpanded)
             .scrollDismissesKeyboard(.immediately)
             .sheet(item: $shiftToEdit) { EditShiftSheet(shift: $0) }
+            .sheet(item: $yearToShow) { YearBreakdownView(year: $0) }
             .protectEarnings()
             .safeAreaInset(edge: .bottom) { DeletionUndoBar() }
             .background(Color(uiColor: .systemGroupedBackground))
@@ -280,7 +309,7 @@ struct WeeklyHistoryView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField("Search job, note, date or amount", text: $searchText)
+            TextField("Search job, note, tag, date or amount", text: $searchText)
                 .focused($isSearchFocused)
                 .submitLabel(.search)
                 .autocorrectionDisabled()
@@ -643,6 +672,15 @@ struct EditShiftSheet: View {
     @State private var hourlyRateInput: String = ""
     @State private var notesInput: String = ""
     @State private var includeInInsights = true
+    @State private var tagsInput: [String] = []
+    @State private var tagSuggestions: [String] = []
+    @State private var startInput: Date?
+    @State private var endInput: Date?
+    @State private var breakInput = 0
+    @FocusState private var isEditingTag: Bool
+    @AppStorage(FeatureKeys.shiftTags) private var shiftTagsEnabled = false
+    @AppStorage(FeatureKeys.shiftTimes) private var shiftTimesEnabled = false
+    @AppStorage(FeatureKeys.dayEndsAt) private var dayEndsAt = 0
     @AppStorage(FeatureKeys.shiftNotes) private var shiftNotesEnabled = false
     @AppStorage(FeatureKeys.hourlyPayEnabled) private var hourlyPayEnabled = true
     @AppStorage(FeatureKeys.receipts) private var receiptFeatures = false
@@ -669,9 +707,21 @@ struct EditShiftSheet: View {
         var credit, cash, tipOut, hours, rate: AmountKey
         var notes: String
         var includeInInsights: Bool
+        var tags: String
+        var start: Date?
+        var end: Date?
+        var breakMinutes: Int
 
         init(date: Date, jobID: UUID?, credit: String, cash: String, tipOut: String,
-             hours: String, rate: String, notes: String, includeInInsights: Bool) {
+             hours: String, rate: String, notes: String, includeInInsights: Bool,
+             tags: [String], start: Date?, end: Date?, breakMinutes: Int) {
+            self.tags = ShiftTags.encode(tags)
+            // Times compare as clock times, as the pickers show them.
+            let minute: (Date?) -> Date? = { $0.map { Date(timeIntervalSinceReferenceDate:
+                ($0.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60) } }
+            self.start = minute(start)
+            self.end = minute(end)
+            self.breakMinutes = start == nil ? 0 : breakMinutes
             // To the minute, as the picker shows it: a logged time's seconds aren't an edit.
             self.date = Date(timeIntervalSinceReferenceDate:
                 (date.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60)
@@ -699,7 +749,8 @@ struct EditShiftSheet: View {
     private var currentSnapshot: EditSnapshot {
         EditSnapshot(date: shiftDate, jobID: selectedJob?.id, credit: creditInput, cash: cashInput,
             tipOut: barTipOutInput, hours: hoursWorkedInput, rate: hourlyRateInput, notes: notesInput,
-            includeInInsights: includeInInsights)
+            includeInInsights: includeInInsights, tags: tagsInput, start: startInput, end: endInput,
+            breakMinutes: breakInput)
     }
 
     private var hasChanges: Bool {
@@ -708,6 +759,20 @@ struct EditShiftSheet: View {
     }
 
     private var showsNotes: Bool { shiftNotesEnabled || !shift.notes.isEmpty }
+    // Existing tags and times stay visible and editable even with the feature turned off.
+    private var showsTags: Bool { shiftTagsEnabled || !shift.tags.isEmpty }
+    private var showsTimes: Bool { shiftTimesEnabled || shift.startTime != nil }
+
+    private func applyTimesToHours() {
+        // Loading the shift isn't an edit: only recompute once the times really change.
+        guard let original, let startInput, let endInput else { return }
+        let now = currentSnapshot
+        guard original.start != now.start || original.end != now.end || original.breakMinutes != now.breakMinutes else { return }
+        let times = ShiftTimes.resolve(day: shiftDate, start: startInput, end: endInput, cutoffHour: dayEndsAt)
+        if let hours = ShiftTimes.hours(start: times.start, end: times.end, breakMinutes: breakInput) {
+            hoursWorkedInput = Self.decimal(hours)
+        }
+    }
 
     private var fieldOrder: [EditField] {
         var fields: [EditField] = [.credit, .cash, .tipOut, .hours]
@@ -803,8 +868,27 @@ struct EditShiftSheet: View {
                                 .multilineTextAlignment(.trailing)
                         }
                     }
+                    if showsTimes {
+                        ShiftTimesRow(start: $startInput, end: $endInput, breakMinutes: $breakInput) {
+                            ShiftTimesRow.defaultTimes(now: shiftDate)
+                        }
+                    }
                 } header: {
                     FormSectionHeader("Hours & Pay", systemImage: "clock", color: .orange)
+                } footer: {
+                    if showsTimes, startInput != nil {
+                        Text("Hours fill in from your start and end times, less the break. You can still change them.")
+                    }
+                }
+                .onChange(of: startInput) { _, _ in applyTimesToHours() }
+                .onChange(of: endInput) { _, _ in applyTimesToHours() }
+                .onChange(of: breakInput) { _, _ in applyTimesToHours() }
+                if showsTags {
+                    Section {
+                        ShiftTagRow(tags: $tagsInput, suggestions: tagSuggestions, isEditing: $isEditingTag)
+                    } header: {
+                        FormSectionHeader("Tags", systemImage: "tag", color: .pink)
+                    }
                 }
                 // Keep an existing note editable even after notes are turned off.
                 if showsNotes {
@@ -866,12 +950,22 @@ struct EditShiftSheet: View {
                 hourlyRateInput = shift.hourlyRate > 0 ? Self.money(shift.hourlyRate) : ""
                 notesInput = shift.notes
                 includeInInsights = !shift.hiddenFromInsights
+                tagsInput = shift.tagList
+                startInput = shift.startTime
+                endInput = shift.endTime
+                breakInput = shift.breakMinutes
+                if showsTags {
+                    let tagged = (try? modelContext.fetch(FetchDescriptor<Shift>(
+                        predicate: #Predicate { $0.tags != "" && $0.deletedAt == nil }))) ?? []
+                    tagSuggestions = ShiftTags.recent(tagged.map { ($0.date, $0.tags) })
+                }
                 receiptImage = ReceiptStore.image(named: shift.receiptImageName)
                 original = EditSnapshot(date: shift.date, jobID: shift.job?.id,
                     credit: Self.money(shift.creditTip), cash: Self.money(shift.cashTip),
                     tipOut: Self.money(shift.barTipOut), hours: shift.hoursWorked.map(Self.decimal) ?? "",
                     rate: shift.hourlyRate > 0 ? Self.money(shift.hourlyRate) : "",
-                    notes: shift.notes, includeInInsights: !shift.hiddenFromInsights)
+                    notes: shift.notes, includeInInsights: !shift.hiddenFromInsights,
+                    tags: shift.tagList, start: shift.startTime, end: shift.endTime, breakMinutes: shift.breakMinutes)
             }
             // Swipe-down can't quietly throw away edits; Cancel asks first instead.
             .interactiveDismissDisabled(hasChanges)
@@ -996,6 +1090,23 @@ struct EditShiftSheet: View {
         shift.hourlyRate = rate
         shift.notes = notesInput.trimmingCharacters(in: .whitespacesAndNewlines)
         shift.hiddenFromInsights = !includeInInsights
+        // Only touch the 1.7 fields when they changed, so an untouched shift stays as it was.
+        if let original, original.tags != ShiftTags.encode(tagsInput) {
+            shift.tags = ShiftTags.encode(tagsInput)
+        }
+        if let original, original.start != currentSnapshot.start || original.end != currentSnapshot.end
+            || original.breakMinutes != currentSnapshot.breakMinutes || original.date != currentSnapshot.date {
+            if let startInput, let endInput {
+                let times = ShiftTimes.resolve(day: shiftDate, start: startInput, end: endInput, cutoffHour: dayEndsAt)
+                shift.startTime = times.start
+                shift.endTime = times.end
+                shift.breakMinutes = breakInput
+            } else {
+                shift.startTime = nil
+                shift.endTime = nil
+                shift.breakMinutes = 0
+            }
+        }
         shift.sourceFingerprint = nil
         if let replacementReceipt { shift.receiptImageName = replacementReceipt }
         do {
@@ -1047,13 +1158,14 @@ enum ShiftSearchIndex {
         let date: Date
         let job: String
         let notes: String
+        let tags: String
         let credit, cash, tipOut, hours, rate: Double
     }
 
     private static var cache: [UUID: (signature: Signature, text: String)] = [:]
 
     static func text(for shift: Shift) -> String {
-        let signature = Signature(date: shift.date, job: shift.job?.name ?? "Unassigned", notes: shift.notes,
+        let signature = Signature(date: shift.date, job: shift.job?.name ?? "Unassigned", notes: shift.notes, tags: shift.tags,
             credit: shift.creditTip, cash: shift.cashTip, tipOut: shift.barTipOut,
             hours: shift.hoursWorked ?? 0, rate: shift.hourlyRate)
         if let entry = cache[shift.id], entry.signature == signature { return entry.text }
@@ -1067,6 +1179,7 @@ enum ShiftSearchIndex {
         let words = [
             job,
             shift.notes,
+            shift.tags.replacingOccurrences(of: ",", with: " "),
             shift.date.formatted(.dateTime.weekday(.wide).month(.wide).day().year()),
             shift.date.formatted(.dateTime.month(.abbreviated)),
         ]
@@ -1076,5 +1189,133 @@ enum ShiftSearchIndex {
              amount.formatted(.number.precision(.fractionLength(2)).grouping(.never))]
         }
         return (words + amounts).joined(separator: " ").lowercased()
+    }
+}
+
+/// One year of shifts for the History Years list.
+struct YearGroup: Identifiable {
+    let year: Int
+    let shifts: [Shift]
+    var id: Int { year }
+}
+
+/// A year card styled like the month cards: shifts, credit · cash, tip out and the total.
+private struct YearCardLabel: View {
+    let year: YearGroup
+
+    var body: some View {
+        let credit = year.shifts.reduce(0) { $0 + $1.creditEarnings }
+        let netCash = year.shifts.reduce(0) { $0 + $1.netCash }
+        let tipOut = year.shifts.reduce(0) { $0 + $1.barTipOut }
+        let total = year.shifts.reduce(0) { $0 + $1.totalEarnings }
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(String(year.year))
+                    .font(.headline)
+                    .foregroundStyle(Color.accentColor)
+                Text("\(year.shifts.count) shifts")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Text("Credit \(credit, format: .currency(code: "USD")) · Cash \(netCash, format: .currency(code: "USD"))")
+                    .font(.caption2)
+                    .foregroundStyle(Color.accentColor.opacity(0.6))
+                if tipOut > 0 {
+                    Text("Bar out \(tipOut, format: .currency(code: "USD"))")
+                        .font(.caption2)
+                        .foregroundStyle(Color.accentColor.opacity(0.6))
+                }
+            }
+            Spacer()
+            Text(total, format: .currency(code: "USD"))
+                .font(.headline)
+                .monospacedDigit()
+                .foregroundColor(.primary)
+            Image(systemName: "chevron.right")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.primary)
+                .accessibilityHidden(true)
+        }
+        .padding()
+        .background(Color(UIColor.secondarySystemGroupedBackground))
+        .cornerRadius(14)
+        .contentShape(Rectangle())
+    }
+}
+
+/// A year by month: the year's total (tap to see how it adds up) and each month, which opens
+/// that month's breakdown.
+struct YearBreakdownView: View {
+    @Environment(\.dismiss) private var dismiss
+    let year: YearGroup
+    @State private var monthToShow: MonthPick?
+
+    private struct MonthPick: Identifiable {
+        let key: String
+        let date: Date
+        let shifts: [Shift]
+        var id: String { key }
+    }
+
+    private var activeShifts: [Shift] { year.shifts.filter { $0.deletedAt == nil } }
+
+    private var months: [MonthPick] {
+        let cal = Calendar.current
+        return Dictionary(grouping: activeShifts) { cal.dateInterval(of: .month, for: $0.date)?.start ?? $0.date }
+            .map { MonthPick(key: "\(year.year)-\(cal.component(.month, from: $0.key))", date: $0.key, shifts: $0.value) }
+            .sorted { $0.date > $1.date }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        Label("Year Total", systemImage: "banknote")
+                        Spacer()
+                        Text(activeShifts.reduce(0) { $0 + $1.totalEarnings }, format: .currency(code: "USD"))
+                            .font(.headline)
+                            .monospacedDigit()
+                        Image(systemName: "info.circle")
+                            .font(.footnote)
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .explainsTotal(String(year.year)) { activeShifts.map(\.earningsRecord) }
+                }
+                Section("Months") {
+                    ForEach(months) { month in
+                        Button { monthToShow = month } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(month.date.formatted(.dateTime.month(.wide)))
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("\(month.shifts.count) shifts · Credit \(month.shifts.reduce(0) { $0 + $1.creditEarnings }, format: .currency(code: "USD")) · Cash \(month.shifts.reduce(0) { $0 + $1.netCash }, format: .currency(code: "USD"))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                                Spacer()
+                                Text(month.shifts.reduce(0) { $0 + $1.totalEarnings }, format: .currency(code: "USD"))
+                                    .font(.subheadline.bold())
+                                    .monospacedDigit()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .protectEarnings()
+            .navigationTitle(String(year.year))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .sheet(item: $monthToShow) { month in
+                MonthBreakdownView(month: (key: month.key, date: month.date, shifts: month.shifts))
+            }
+        }
     }
 }

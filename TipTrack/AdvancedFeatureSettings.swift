@@ -146,6 +146,9 @@ struct SmartEntrySettingsView: View {
     @AppStorage(FeatureKeys.receipts) private var receiptFeatures = false
     @AppStorage(FeatureKeys.hourlyPayEnabled) private var hourlyPayEnabled = true
     @AppStorage(FeatureKeys.shiftNotes) private var shiftNotes = false
+    @AppStorage(FeatureKeys.shiftTags) private var shiftTags = false
+    @AppStorage(FeatureKeys.shiftTimes) private var shiftTimes = false
+    @AppStorage(FeatureKeys.dayEndsAt) private var dayEndsAt = 0
     @AppStorage(FeatureKeys.liveTimer) private var liveTimer = false
 
     var body: some View {
@@ -153,10 +156,23 @@ struct SmartEntrySettingsView: View {
             Section {
                 Toggle("Hourly Pay Per Shift", isOn: $hourlyPayEnabled)
                 Toggle("Shift Notes", isOn: $shiftNotes)
+                Toggle("Shift Tags", isOn: $shiftTags)
+                Toggle("Start & End Times", isOn: $shiftTimes)
             } header: {
                 Text("Extra Fields")
             } footer: {
-                Text("Add an hourly rate when you log a shift so base pay counts toward your earnings, or a note such as “Private party.”")
+                Text("Add an hourly rate so base pay counts toward your earnings, a note such as “Private party,” tags like “Patio” to compare in Insights, or start and end times that fill in your hours.")
+            }
+            Section {
+                Picker("Day Ends At", selection: $dayEndsAt) {
+                    ForEach(DayCutoff.choices, id: \.self) { hour in
+                        Text(DayCutoff.label(hour)).tag(hour)
+                    }
+                }
+            } header: {
+                Text("Late Shifts")
+            } footer: {
+                Text("A shift you log after midnight but before this time is dated the day before, so a late close counts toward the night you worked. Shifts you've already saved don't change.")
             }
             Section {
                 Toggle("Live Shift Timer", isOn: $liveTimer)

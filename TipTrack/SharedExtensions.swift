@@ -112,6 +112,10 @@ enum FeatureKeys {
     static let duplicateProtection = "entry.duplicateProtection"
     static let hourlyPayEnabled = "entry.hourlyPayEnabled"
     static let shiftNotes = "entry.shiftNotes"
+    static let shiftTags = "entry.shiftTags"
+    static let shiftTimes = "entry.shiftTimes"
+    /// The hour (0 = midnight) before which a new shift still counts toward the day before.
+    static let dayEndsAt = "entry.dayEndsAt"
     static let alwaysShowInsightsLabel = "system.alwaysShowInsightsLabel"
     static let hourlyRate = "entry.hourlyRate"
     static let watchShowEarnings = "watch.showEarnings"

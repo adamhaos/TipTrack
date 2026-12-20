@@ -8,9 +8,17 @@ xcrun swiftc -module-cache-path "$check_dir/cache" \
     TipTrack/TipTrackSiriRules.swift Tests/SiriRulesChecks.swift -o "$check_dir/siri"
 "$check_dir/siri"
 xcrun swiftc -module-cache-path "$check_dir/cache" \
-    TipTrack/Models.swift TipTrack/TipTrackCSV.swift TipTrack/CalendarFeed.swift \
+    TipTrack/Models.swift TipTrack/ShiftExtras.swift TipTrack/TipTrackCSV.swift TipTrack/CalendarFeed.swift \
     TipTrack/TipTrackSiriRules.swift Tests/ReleaseChecks.swift -o "$check_dir/release"
 "$check_dir/release"
+# 1.7 shift fields, plus a store written by the exact 1.6 models opened with today's.
+xcrun swiftc -module-cache-path "$check_dir/cache" \
+    Tests/Fixtures/Models-1.6.swift Tests/MigrationSeed16.swift -o "$check_dir/seed16"
+"$check_dir/seed16" "$check_dir/migration.store"
+xcrun swiftc -module-cache-path "$check_dir/cache" \
+    TipTrack/Models.swift TipTrack/ShiftExtras.swift TipTrack/TipTrackCSV.swift TipTrack/CalendarFeed.swift \
+    TipTrack/TipTrackSiriRules.swift Tests/ShiftExtrasChecks.swift -o "$check_dir/extras"
+"$check_dir/extras" "$check_dir/migration.store"
 # Compile the exact production parser without the camera/SwiftUI interface.
 python3 - "$check_dir/ReceiptParser.swift" <<'PY'
 from pathlib import Path

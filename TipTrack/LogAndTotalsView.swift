@@ -60,6 +60,20 @@ struct LogAndTotalsView: View {
     @State private var hourlyRateInput: String = ""
     @State private var notesInput: String = ""
     @AppStorage(FeatureKeys.shiftNotes) private var shiftNotesEnabled = false
+    @AppStorage(FeatureKeys.shiftTags) private var shiftTagsEnabled = false
+    @AppStorage(FeatureKeys.shiftTimes) private var shiftTimesEnabled = false
+    @AppStorage(FeatureKeys.dayEndsAt) private var dayEndsAt = 0
+    @State private var tagsInput: [String] = []
+    @State private var startInput: Date?
+    @State private var endInput: Date?
+    @State private var breakInput = 0
+    /// Hours worked out from the start and end times; replaced once the person types hours.
+    @State private var hoursFromTimes: String?
+    @FocusState private var isEditingTag: Bool
+    /// True while the form holds a draft brought back from an earlier session.
+    @State private var isShowingRestoredDraft = false
+    @State private var restoredDraftContent: LogShiftDraft?
+    @State private var hasCheckedDraft = false
     /// Hours copied from the schedule; cleared once the person edits them.
     @State private var prefilledHours: String?
     @FocusState private var isEditingNotes: Bool
@@ -182,6 +196,18 @@ struct LogAndTotalsView: View {
         (Double(cashInput) ?? 0.0 > 0) ||
         (Double(barTipOutInput) ?? 0.0 > 0) ||
         (Double(hoursWorkedInput) ?? 0.0 > 0)
+    }
+
+    /// Everything typed in the form, saved as it changes so it survives closing the app.
+    private var draftContent: LogShiftDraft {
+        LogShiftDraft(savedAt: .distantPast, date: selectedDate, jobID: selectedJob?.id,
+            credit: creditInput, cash: cashInput, tipOut: barTipOutInput, hours: hoursWorkedInput,
+            rate: hourlyRateInput, notes: notesInput, tags: tagsInput, startTime: startInput,
+            endTime: endInput, breakMinutes: breakInput, scheduledEventID: scheduledEventID)
+    }
+
+    private var recentTags: [String] {
+        ShiftTags.recent(shifts.lazy.filter { !$0.tags.isEmpty }.map { ($0.date, $0.tags) })
     }
 
     /// What the shift in the form would add to your earnings.
@@ -772,7 +798,8 @@ struct LogAndTotalsView: View {
 
     private func refreshAutomaticDate(force: Bool = false) {
         guard force || automaticDate == nil || selectedDate == automaticDate else { return }
-        let now = Date()
+        // Before the "day ends at" hour, a new shift belongs to the night before.
+        let now = DayCutoff.shiftDate(for: Date(), cutoffHour: dayEndsAt)
         automaticDate = now
         selectedDate = now
     }
@@ -814,6 +841,7 @@ struct LogAndTotalsView: View {
                 cashRain = nil
             }
             .onAppear {
+                restoreDraftIfNeeded()
                 if automaticDate == nil { automaticDate = selectedDate }
                 if currentPeriodAnchor == nil {
                     currentPeriodAnchor = (week: currentWeekStart, month: currentMonthStart)
@@ -828,6 +856,12 @@ struct LogAndTotalsView: View {
                 if AppRoute.shared.timerStopRequest != nil { handleTimerStopRoute() }
             }
             .onChange(of: AppRoute.shared.logRequest) { _, _ in handleLogRoute() }
+            .onChange(of: draftContent) { _, content in
+                guard hasCheckedDraft, content != restoredDraftContent else { return }
+                var draft = content
+                draft.savedAt = Date()
+                draft.save()
+            }
             .onChange(of: AppRoute.shared.historyRequest) { _, _ in handleHistoryRoute() }
             .onChange(of: AppRoute.shared.calendarRequest) { _, _ in handleCalendarRoute() }
             .onChange(of: AppRoute.shared.timerStartRequest) { _, _ in handleTimerStartRoute() }
@@ -1145,6 +1179,7 @@ struct LogAndTotalsView: View {
 
     private func dismissLogForm() {
         isEditingNotes = false
+        isEditingTag = false
         withAnimation(sheetAnimation) {
             formSheetDragOffset = 0
             isFormExpanded = false
@@ -1178,6 +1213,20 @@ struct LogAndTotalsView: View {
                 Text("Log Shift Income")
                     .font(.headline)
                     .bold()
+                if isShowingRestoredDraft {
+                    HStack(spacing: 6) {
+                        Text("Draft restored")
+                            .foregroundStyle(.secondary)
+                        Button("Discard", role: .destructive, action: discardDraft)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.red)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color(UIColor.secondarySystemBackground), in: Capsule())
+                    .transition(.opacity)
+                }
                 Spacer()
                 Button {
                     dismissLogForm()
@@ -1256,6 +1305,15 @@ struct LogAndTotalsView: View {
                 inputDisplayRow(title: "Cash Tips", value: cashInput, field: .cash)
                 inputDisplayRow(title: "Tip Out", value: barTipOutInput, field: .barTipOut)
                 hoursDisplayRow
+                if shiftTimesEnabled {
+                    ShiftTimesRow(start: $startInput, end: $endInput, breakMinutes: $breakInput) {
+                        scheduledTimes() ?? ShiftTimesRow.defaultTimes()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: 40)
+                    .background(Color(UIColor.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                }
                 if hourlyPayEnabled {
                     inputDisplayRow(title: "Hourly Rate (Optional)", value: hourlyRateInput, field: .hourlyRate)
                 }
@@ -1276,7 +1334,13 @@ struct LogAndTotalsView: View {
                         .padding(.vertical, 10)
                         .background(Color(UIColor.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
                 }
+                if shiftTagsEnabled {
+                    ShiftTagRow(tags: $tagsInput, suggestions: recentTags, isEditing: $isEditingTag)
+                }
             }
+            .onChange(of: startInput) { _, _ in applyTimesToHours() }
+            .onChange(of: endInput) { _, _ in applyTimesToHours() }
+            .onChange(of: breakInput) { _, _ in applyTimesToHours() }
 
             if receiptFeatures {
                 Button {
@@ -1387,6 +1451,10 @@ struct LogAndTotalsView: View {
                         .foregroundColor(isSelected ? .blue : .primary)
                     if prefilledHours != nil && hoursWorkedInput == prefilledHours {
                         Text("From your schedule · tap to change")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else if hoursFromTimes != nil && hoursWorkedInput == hoursFromTimes {
+                        Text("From your start and end times · tap to change")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -1517,6 +1585,7 @@ struct LogAndTotalsView: View {
 
     private func handleNumpadInput(_ key: String) {
         isEditingNotes = false
+        isEditingTag = false
         var targetString: String
         switch activeField {
         case .credit: targetString = creditInput
@@ -1524,8 +1593,10 @@ struct LogAndTotalsView: View {
         case .barTipOut: targetString = barTipOutInput
         case .hoursWorked:
             // Typing over scheduled hours replaces them; backspace edits them.
-            targetString = hoursWorkedInput == prefilledHours && key != "⌫" ? "" : hoursWorkedInput
+            let filled = hoursWorkedInput == prefilledHours || hoursWorkedInput == hoursFromTimes
+            targetString = filled && key != "⌫" ? "" : hoursWorkedInput
             prefilledHours = nil
+            hoursFromTimes = nil
         case .hourlyRate: targetString = hourlyRateInput
         }
 
@@ -1584,6 +1655,13 @@ struct LogAndTotalsView: View {
             )
             modelContext.insert(newShift)
             newShift.scheduledEventID = scheduledEventID
+            if shiftTagsEnabled { newShift.tags = ShiftTags.encode(tagsInput) }
+            if shiftTimesEnabled, let startInput, let endInput {
+                let times = ShiftTimes.resolve(day: selectedDate, start: startInput, end: endInput, cutoffHour: dayEndsAt)
+                newShift.startTime = times.start
+                newShift.endTime = times.end
+                newShift.breakMinutes = breakInput
+            }
             if let pendingReceiptImage {
                 guard let name = ReceiptStore.save(pendingReceiptImage, shiftID: newShift.id) else {
                     modelContext.rollback()
@@ -1612,6 +1690,7 @@ struct LogAndTotalsView: View {
             barTipOutInput = ""
             hoursWorkedInput = ""
             hourlyRateInput = ""
+            clearExtraInputs()
             notesInput = ""
             prefilledHours = nil
             scheduledEventID = nil
@@ -1673,6 +1752,94 @@ struct LogAndTotalsView: View {
             : hours
         hoursWorkedInput = trimmed
         prefilledHours = trimmed
+        if shiftTimesEnabled, startInput == nil {
+            startInput = event.start
+            endInput = event.end
+        }
+    }
+
+    /// The scheduled shift's times on the selected day and job, if there is one.
+    private func scheduledTimes() -> (start: Date, end: Date)? {
+        let event = ScheduleStore.shared.events.first { event in
+            !event.allDay && event.end > event.start &&
+                Calendar.current.isDate(event.start, inSameDayAs: selectedDate) &&
+                (selectedJob == nil || event.jobID == selectedJob?.id)
+        }
+        return event.map { ($0.start, $0.end) }
+    }
+
+    /// Fills Hours Worked from the start and end times, less the break.
+    private func applyTimesToHours() {
+        guard let startInput, let endInput else {
+            if let hoursFromTimes, hoursWorkedInput == hoursFromTimes { hoursWorkedInput = "" }
+            hoursFromTimes = nil
+            return
+        }
+        let times = ShiftTimes.resolve(day: selectedDate, start: startInput, end: endInput, cutoffHour: dayEndsAt)
+        guard let hours = ShiftTimes.hours(start: times.start, end: times.end, breakMinutes: breakInput) else { return }
+        let text = hours.formatted(.number.precision(.fractionLength(0...2)).grouping(.never)
+            .locale(Locale(identifier: "en_US_POSIX")))
+        hoursWorkedInput = text
+        hoursFromTimes = text
+        prefilledHours = nil
+    }
+
+    private func clearExtraInputs() {
+        tagsInput = []
+        startInput = nil
+        endInput = nil
+        breakInput = 0
+        hoursFromTimes = nil
+        isEditingTag = false
+        LogShiftDraft.clear()
+        restoredDraftContent = nil
+        isShowingRestoredDraft = false
+    }
+
+    /// Brings back a half-typed entry from the last day, once per launch.
+    private func restoreDraftIfNeeded() {
+        guard !hasCheckedDraft else { return }
+        defer { hasCheckedDraft = true }
+        guard !isFormHasData, let draft = LogShiftDraft.load() else { return }
+        creditInput = draft.credit
+        cashInput = draft.cash
+        barTipOutInput = draft.tipOut
+        hoursWorkedInput = draft.hours
+        hourlyRateInput = draft.rate
+        notesInput = draft.notes
+        tagsInput = draft.tags
+        startInput = draft.startTime
+        endInput = draft.endTime
+        breakInput = draft.breakMinutes
+        hoursFromTimes = nil
+        selectedDate = draft.date
+        // Keep the restored date when the form opens instead of jumping to now.
+        automaticDate = .distantPast
+        if let job = jobs.first(where: { $0.id == draft.jobID }) {
+            selectedJob = job
+            manuallySelectedJob = true
+        }
+        scheduledEventID = draft.scheduledEventID
+        restoredDraftContent = draftContent
+        isShowingRestoredDraft = true
+    }
+
+    private func discardDraft() {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            creditInput = ""
+            cashInput = ""
+            barTipOutInput = ""
+            hoursWorkedInput = ""
+            hourlyRateInput = ""
+            notesInput = ""
+            prefilledHours = nil
+            scheduledEventID = nil
+            scheduledEventDate = nil
+            manuallySelectedJob = false
+            clearExtraInputs()
+        }
+        refreshAutomaticDate(force: true)
+        Haptics.tap()
     }
 
     private func chooseAutomaticJob() {
@@ -1735,7 +1902,11 @@ struct LogAndTotalsView: View {
         guard let active = liveShift.current else { return }
         closeTopPanel()
         let durationHours = max(0.25, Date().timeIntervalSince(active.startedAt) / 3600.0)
-        selectedDate = active.startedAt
+        selectedDate = DayCutoff.shiftDate(for: active.startedAt, cutoffHour: dayEndsAt)
+        if shiftTimesEnabled {
+            startInput = active.startedAt
+            endInput = Date()
+        }
         selectedJob = jobs.first { $0.id == active.jobID } ?? selectedJob
         manuallySelectedJob = true
         scheduledEventID = nil
