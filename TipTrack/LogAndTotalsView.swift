@@ -9,7 +9,6 @@ struct LogAndTotalsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(FeatureKeys.appLock) private var appLock = false
     @AppStorage(FeatureKeys.weekStart) private var weekStart = 2
     @Query(filter: #Predicate<Shift> { $0.deletedAt == nil }, sort: \Shift.date, order: .forward) private var shifts: [Shift]
@@ -919,7 +918,6 @@ struct LogAndTotalsView: View {
                 if isWideLayout { Spacer(minLength: 0) }
                 expandFormButton
                     .padding(.vertical, 6)
-                    .layoutPriority(-1)
                     .transition(.scale(scale: 0.98).combined(with: .opacity))
             }
         case .spacer1:
@@ -1023,10 +1021,6 @@ struct LogAndTotalsView: View {
         .protectEarnings()
     }
 
-    private var logButtonFills: Bool {
-        !isWideLayout && !dynamicTypeSize.isAccessibilitySize
-    }
-
     private var expandFormButton: some View {
         let jobColor = selectedJob.map { Color(hex: $0.colorHex) }
             ?? (colorfulTheme ? DashboardCardID.logShift.colorfulColor : Color.accentColor)
@@ -1040,10 +1034,8 @@ struct LogAndTotalsView: View {
                     .font(.title3)
                     .bold()
             }
+            .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
-            // Stretches into whatever room the dashboard cards leave so there's no empty band
-            // below it; large text and the wide iPad layout keep the normal size.
-            .frame(maxWidth: .infinity, maxHeight: logButtonFills ? .infinity : nil)
             .background(jobColor)
             .foregroundColor(.white)
             .cornerRadius(18)
