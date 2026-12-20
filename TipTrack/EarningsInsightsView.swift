@@ -4,11 +4,14 @@ import SwiftData
 extension Shift {
     var earningsRecord: EarningsRecord {
         EarningsRecord(id: id, date: date, earnings: totalEarnings, hours: hoursWorked,
-            jobID: job?.id, jobName: job?.name ?? "Unassigned", notes: notes, isHidden: hiddenFromInsights)
+            jobID: job?.id, jobName: job?.name ?? "Unassigned", notes: notes, isHidden: hiddenFromInsights,
+            creditTips: creditTip, cashTips: cashTip, tipOut: barTipOut, wages: basePay)
     }
 }
 
 struct EarningsInsightsView: View {
+    /// Where to scroll on open, from a dashboard insight or a post-save note.
+    var initialSection: InsightsSection? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var textSize
@@ -26,11 +29,14 @@ struct EarningsInsightsView: View {
             let right = $1.earnings / ($1.hours ?? 1)
             return left == right ? $0.date > $1.date : left > right
         }
+        let timedCount = records.filter { !$0.isHidden && ($0.hours ?? 0) > 0 }.count
         NavigationStack {
+            ScrollViewReader { proxy in
             List {
                 Section("How am I doing?") {
                     if let comparison = EarningsInsights.comparison(records, now: Date(), calendar: calendar) {
                         paceCard(comparison)
+                            .id(InsightsSection.pace)
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
@@ -44,7 +50,7 @@ struct EarningsInsightsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                Section("Best shifts · per hour") {
+                Section {
                     if !best.isEmpty {
                         // The top three side by side to save room; large text stacks them.
                         let layout = textSize.isAccessibilitySize
@@ -58,6 +64,7 @@ struct EarningsInsightsView: View {
                         .listRowSeparator(.hidden)
                         .padding(1)
                         .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+                        .id(InsightsSection.bestShifts)
                     }
                     if best.isEmpty {
                         // Timed shifts exist but every one is hidden: point to the Hidden section instead.
@@ -65,6 +72,12 @@ struct EarningsInsightsView: View {
                             ? "All your timed shifts are hidden from Best shifts. Show one below to bring it back."
                             : "Add hours to your logged shifts to discover your best shifts.")
                             .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Best shifts · per hour")
+                } footer: {
+                    if timedCount > 0 {
+                        Text(confidence(timedCount, noun: "timed shift", prefix: "Ranked from"))
                     }
                 }
                 rankingSection("Best jobs · per hour", records: records, byWeekday: false, calendar: calendar)
@@ -102,6 +115,12 @@ struct EarningsInsightsView: View {
                     Text("Rankings use all logged shifts with recorded hours. Job and weekday averages divide total earnings by total hours; shifts without hours are excluded. Hidden shifts still count here; they're only left out of Best shifts. A small number of shifts may not represent your usual results.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            .task {
+                guard let initialSection else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                withAnimation { proxy.scrollTo(initialSection, anchor: .top) }
+            }
             }
             .protectEarnings()
             .safeAreaInset(edge: .bottom) { DeletionUndoBar() }
@@ -188,12 +207,18 @@ struct EarningsInsightsView: View {
         }
     }
 
+    /// "Based on 4 timed shifts", with a limited-data note under three.
+    private func confidence(_ count: Int, noun: String, prefix: String = "Based on") -> String {
+        let base = "\(prefix) \(count) \(noun)\(count == 1 ? "" : "s")"
+        return count < 3 ? base + " · limited data" : base
+    }
+
     private func rankingSection(_ title: String, records: [EarningsRecord], byWeekday: Bool, calendar: Calendar) -> some View {
         let ranks = Array(EarningsInsights.rankings(records, byWeekday: byWeekday, calendar: calendar).prefix(3))
         // Rankings are sorted by hourly rate, so the first one sets the full bar length.
         let top = ranks.first?.hourly ?? 0
         return Section(title) {
-            ForEach(ranks) { rank in
+            ForEach(Array(ranks.enumerated()), id: \.element.id) { index, rank in
                 let job = byWeekday ? nil : jobs.first { $0.id.uuidString == rank.id }
                 let tint = job.map { Color(hex: $0.colorHex) } ?? Color.accentColor
                 NavigationLink(value: RankSelection(id: rank.id, name: rank.name, byWeekday: byWeekday)) {
@@ -206,7 +231,8 @@ struct EarningsInsightsView: View {
                         }
                         VStack(alignment: .leading, spacing: 1) {
                             Text(rank.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                            Text("\(rank.count) \(rank.count == 1 ? "timed shift" : "timed shifts")").font(.caption2).foregroundStyle(.secondary)
+                            Text(confidence(rank.count, noun: "timed shift"))
+                                .font(.caption2).foregroundStyle(rank.count < 3 ? Color.orange : Color.secondary)
                         }
                         Spacer()
                         Text("\(rank.hourly.formatted(.currency(code: "USD")))/hr").font(.subheadline.bold()).monospacedDigit()
@@ -215,6 +241,7 @@ struct EarningsInsightsView: View {
                 }
                 }
                 .accessibilityHint("Shows the shifts behind this ranking")
+                .id(index == 0 ? AnyHashable(byWeekday ? InsightsSection.bestWeekdays : InsightsSection.bestJobs) : AnyHashable("\(byWeekday)-\(rank.id)"))
             }
             if records.allSatisfy({ ($0.hours ?? 0) <= 0 }) { Text("No shifts with recorded hours yet.").foregroundStyle(.secondary) }
         }

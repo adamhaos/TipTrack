@@ -374,6 +374,11 @@ struct MonthlyStatsCard: View {
         return totals
     }
 
+    private var monthRecords: [EarningsRecord] {
+        guard let interval = Calendar.current.dateInterval(of: .month, for: month) else { return [] }
+        return shifts.filter { interval.start <= $0.date && $0.date < interval.end }.map(\.earningsRecord)
+    }
+
     var body: some View {
         let totals = totals
         return VStack(alignment: .leading, spacing: 8) {
@@ -400,6 +405,7 @@ struct MonthlyStatsCard: View {
 
                     periodDetails(count: totals.count, averageHourly: totals.averageHourly)
                 }
+                .explainsTotal(month.formatted(.dateTime.month(.wide).year())) { monthRecords }
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -497,6 +503,8 @@ struct CurrentWeekSummaryCard: View {
     let onNextWeek: () -> Void
     let onOpenWeek: () -> Void
     let onReturnToToday: () -> Void
+    /// The week's shifts, for the total's breakdown.
+    var weekShifts: [Shift] = []
 
     private var total: Double {
         credit + netCash
@@ -526,6 +534,7 @@ struct CurrentWeekSummaryCard: View {
 
                     periodDetails
                 }
+                .explainsTotal("Week of \(dateRange)") { weekShifts.map(\.earningsRecord) }
             }
 
             VStack(alignment: .leading, spacing: 10) {

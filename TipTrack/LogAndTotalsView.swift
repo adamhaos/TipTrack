@@ -92,6 +92,10 @@ struct LogAndTotalsView: View {
     /// The shift just saved while its Undo toast is showing; nil hides the toast.
     @State private var undoableShift: Shift?
     @State private var undoTask: Task<Void, Never>? = nil
+    /// A note about the shift just saved, shown above Undo when it stands out.
+    @State private var savedInsight: DashboardInsight?
+    @State private var savedInsightSection: InsightsSection?
+    @State private var isShowingSavedInsight = false
     @State private var validationMessage: String?
     @State private var pendingReceiptImage: UIImage?
     @State private var isShowingReceiptScanner = false
@@ -886,6 +890,8 @@ struct LogAndTotalsView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            // On the dashboard rather than the toast, so it stays open after the toast leaves.
+            .sheet(isPresented: $isShowingSavedInsight) { EarningsInsightsView(initialSection: savedInsightSection) }
         }
     }
 
@@ -893,7 +899,7 @@ struct LogAndTotalsView: View {
     private func dashboardCard(_ card: DashboardCardID) -> some View {
         switch card {
         case .greeting:
-            DashboardGreeting(jobs: jobs, shifts: statsShifts, showsGreeting: showGreeting)
+            DashboardGreeting(jobs: jobs, shifts: statsShifts, allShifts: shifts, showsGreeting: showGreeting)
                 .protectEarnings()
                 .padding(.vertical, 2)
         case .calendar:
@@ -1016,7 +1022,8 @@ struct LogAndTotalsView: View {
             onPreviousWeek: { moveSelectedWeek(by: -1) },
             onNextWeek: { moveSelectedWeek(by: 1) },
             onOpenWeek: { isShowingCurrentWeek = true },
-            onReturnToToday: { selectedWeekStart = currentWeekStart }
+            onReturnToToday: { selectedWeekStart = currentWeekStart },
+            weekShifts: week
         )
         .protectEarnings()
     }
@@ -1402,22 +1409,70 @@ struct LogAndTotalsView: View {
         .buttonStyle(.plain)
     }
 
+    /// A personal best first (once each), otherwise how this shift ranks, or nothing.
+    private func noteForSave(of shift: Shift) -> DashboardInsight? {
+        // The saved shift's current values, whether or not the query has caught up yet.
+        var records = shifts.filter { $0.id != shift.id }.map(\.earningsRecord)
+        records.append(shift.earningsRecord)
+        let calendar = Calendar.preferredWeek
+        let bests = EarningsInsights.personalBests(records, now: Date(), calendar: calendar)
+        // Every best goes through the ledger; only ones this shift made can be announced here.
+        let mine = PersonalBestLedger.fresh(bests, shiftCount: records.count).filter { best in
+            if let period = best.period { return period.contains(shift.date) }
+            return best.key.hasSuffix(shift.id.uuidString)
+        }
+        if let best = mine.first {
+            PersonalBestLedger.markShown(best)
+            return best.insight
+        }
+        return EarningsInsights.postSaveInsight(for: shift.id, in: records, calendar: calendar)
+    }
+
+    /// One capsule: the save note (when there is one) on the left, Undo on the right.
     private var undoToastView: some View {
-        Button(action: undoLastSave) {
-            HStack(spacing: 8) {
+        HStack(spacing: 10) {
+            if let savedInsight {
+                Button {
+                    savedInsightSection = savedInsight.section
+                    isShowingSavedInsight = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: savedInsight.kind == .personalBest ? "trophy.fill" : "sparkles")
+                            .foregroundStyle(savedInsight.kind == .personalBest ? Color.yellow : Color.mint)
+                        Text(savedInsight.text)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens earnings insights")
+                Rectangle()
+                    .fill(.white.opacity(0.3))
+                    .frame(width: 1, height: 18)
+                    .accessibilityHidden(true)
+            } else {
                 Text("Shift Saved")
                     .foregroundStyle(.white)
+            }
+            Button(action: undoLastSave) {
                 Label("Undo", systemImage: "arrow.uturn.backward")
                     .foregroundStyle(.yellow)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 14)
-            .frame(minHeight: 44)
-            .background(Color.black.opacity(0.5), in: Capsule())
-            .contentShape(Capsule())
+            .buttonStyle(.plain)
+            .accessibilityLabel("Shift saved. Undo last shift")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Shift saved. Undo last shift")
+        .font(.caption.weight(.semibold))
+        .padding(.horizontal, 14)
+        .background(Color.black.opacity(0.5), in: Capsule())
+        .padding(.horizontal)
         .padding(.bottom, 8)
     }
 
@@ -1570,13 +1625,15 @@ struct LogAndTotalsView: View {
                 isShowingReceiptScanner = false
                 formSheetDragOffset = 0
                 undoableShift = newShift
+                savedInsight = noteForSave(of: newShift)
             }
 
             undoTask?.cancel()
             undoTask = Task {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                // A little longer when there's a note to read.
+                try? await Task.sleep(for: .seconds(savedInsight == nil ? 5 : 7))
                 if !Task.isCancelled {
-                    withAnimation { undoableShift = nil }
+                    withAnimation { undoableShift = nil; savedInsight = nil }
                 }
             }
         }
@@ -1706,6 +1763,7 @@ struct LogAndTotalsView: View {
 
         withAnimation {
             undoableShift = nil
+            savedInsight = nil
         }
         Haptics.delete()
     }
@@ -1837,24 +1895,37 @@ private extension View {
     }
 }
 
-/// The "TipTrack3r" title. Its 3 rolls like an odometer digit when a shift is saved, a soft dot
-/// pulses in the job's color while a live shift runs, and a gloss sweeps across once at launch.
-/// Reduce Motion turns all three animations off (the dot stays, without pulsing).
+/// The "TipTrack3r" title in rounded money green. On a save its 3 spins like a slot reel to a
+/// "$", holds with a few glints, then spins on round to the 3. A soft dot pulses in the job's
+/// color while a live shift runs, and a gloss sweeps across once at launch. Reduce Motion turns
+/// the spin, glints, gloss and pulse off.
 private struct AppTitleLabel: View {
-    /// The number of logged shifts; the digit rolls when it goes up.
+    /// The number of logged shifts; the reel spins when it goes up.
     let savedCount: Int
     let liveColor: Color?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var digit = 3
+    /// 0 shows the 3, 1 the $, 2 the 3 again (reset to 0 without animation).
+    @State private var reelPosition: CGFloat = 0
+    @State private var pop = false
+    @State private var glints = false
     /// -1.6 and 1.6 sit fully outside the text, so the band only shows while it sweeps.
     @State private var glossPhase: CGFloat = -1.6
     @State private var rollTask: Task<Void, Never>?
     private static var hasShownGloss = false
 
+    /// Darker green in light mode for contrast on white; system green in dark mode.
+    static let moneyGreen = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.30, green: 0.85, blue: 0.45, alpha: 1)
+            : UIColor(red: 0.05, green: 0.55, blue: 0.24, alpha: 1)
+    })
+
     var body: some View {
         HStack(spacing: 6) {
             title
+                .scaleEffect(pop ? 1.08 : 1)
                 .overlay { if !reduceMotion { gloss.mask(title) } }
+                .overlay(alignment: .topTrailing) { if glints { glintMarks } }
             if let liveColor {
                 LiveTitleDot(color: liveColor)
                     .transition(.scale.combined(with: .opacity))
@@ -1865,24 +1936,57 @@ private struct AppTitleLabel: View {
         .onChange(of: savedCount) { old, new in
             // A handful of new shifts is a save; a big jump is a sync or import.
             guard new > old, new - old <= 3, !reduceMotion else { return }
-            roll()
+            spin()
         }
-        .onChange(of: reduceMotion) { _, reduce in if reduce { resetRoll() } }
-        .onDisappear(perform: resetRoll)
+        .onChange(of: reduceMotion) { _, reduce in if reduce { resetReel() } }
+        .onDisappear(perform: resetReel)
         .onAppear(perform: sweepGloss)
     }
 
     private var title: some View {
-        Text("TipTrack\(digit)r")
-            .font(.title3.bold())
-            .foregroundStyle(.primary)
-            .monospacedDigit()
-            .contentTransition(reduceMotion ? .identity : .numericText(countsDown: digit == 3))
+        HStack(spacing: 0) {
+            Text("TipTrack")
+            reel
+            Text("r")
+        }
+        .font(.system(.title2, design: .rounded, weight: .heavy))
+        .foregroundStyle(Self.moneyGreen.gradient)
+    }
+
+    /// One glyph-tall window over a strip of 3, $, 3.
+    private var reel: some View {
+        ZStack { Text("$"); Text("3") }
+            .hidden()
+            .overlay {
+                GeometryReader { geometry in
+                    VStack(spacing: 0) {
+                        ForEach(Array(["3", "$", "3"].enumerated()), id: \.offset) { _, glyph in
+                            Text(glyph).frame(width: geometry.size.width, height: geometry.size.height)
+                        }
+                    }
+                    .offset(y: -reelPosition * geometry.size.height)
+                }
+                .clipped()
+            }
+    }
+
+    private var glintMarks: some View {
+        ZStack {
+            Image(systemName: "sparkle").font(.system(size: 9, weight: .bold)).foregroundStyle(.yellow)
+                .offset(x: -18, y: -6)
+            Image(systemName: "sparkle").font(.system(size: 6, weight: .bold)).foregroundStyle(.mint)
+                .offset(x: -6, y: 14)
+            Image(systemName: "sparkle").font(.system(size: 7, weight: .bold)).foregroundStyle(Self.moneyGreen)
+                .offset(x: -30, y: 12)
+        }
+        .transition(.scale(scale: 0.2).combined(with: .opacity))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var gloss: some View {
         GeometryReader { geometry in
-            LinearGradient(colors: [.clear, .white.opacity(0.7), .clear], startPoint: .leading, endPoint: .trailing)
+            LinearGradient(colors: [.clear, .white.opacity(0.75), .clear], startPoint: .leading, endPoint: .trailing)
                 // Taller than the text so the slanted band still covers it top to bottom.
                 .frame(width: geometry.size.width * 0.45, height: geometry.size.height * 2)
                 .rotationEffect(.degrees(12))
@@ -1892,23 +1996,36 @@ private struct AppTitleLabel: View {
         .allowsHitTesting(false)
     }
 
-    /// Rolls 3 up to 4 and back down so it settles where it started.
-    private func roll() {
-        resetRoll()
+    /// Spins to $, holds with glints, then spins on to the 3 and quietly resets the strip.
+    private func spin() {
+        resetReel()
         rollTask = Task {
-            withAnimation(.snappy(duration: 0.3)) { digit = 4 }
-            try? await Task.sleep(for: .milliseconds(380))
+            Haptics.tap()
+            withAnimation(.spring(duration: 0.55, bounce: 0.4)) { reelPosition = 1 }
+            withAnimation(.spring(duration: 0.3, bounce: 0.5)) { pop = true }
+            try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
-            withAnimation(.spring(duration: 0.45, bounce: 0.25)) { digit = 3 }
+            withAnimation(.spring(duration: 0.4, bounce: 0.3)) { pop = false; glints = true }
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { glints = false }
+            withAnimation(.spring(duration: 0.55, bounce: 0.35)) { reelPosition = 2 }
+            try? await Task.sleep(for: .milliseconds(650))
+            guard !Task.isCancelled else { return }
+            resetReel()
         }
     }
 
-    private func resetRoll() {
+    private func resetReel() {
         rollTask?.cancel()
         rollTask = nil
         var transaction = Transaction()
         transaction.disablesAnimations = true
-        withTransaction(transaction) { digit = 3 }
+        withTransaction(transaction) {
+            reelPosition = 0
+            pop = false
+            glints = false
+        }
     }
 
     private func sweepGloss() {

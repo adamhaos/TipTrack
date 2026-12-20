@@ -1,11 +1,20 @@
 import SwiftData
 import SwiftUI
+import TipKit
 
 struct DashboardGreeting: View {
     let jobs: [Job]
     let shifts: [Shift]
+    /// Every shift, for personal bests, which don't follow the job filter.
+    var allShifts: [Shift] = []
     let showsGreeting: Bool
     @State private var showsInsights = false
+    @State private var insightsSection: InsightsSection?
+    /// The rotating line under the headline; nil falls back to hours and the weekly comparison.
+    @State private var insight: DashboardInsight?
+    @AppStorage("dashboardInsight.lastID") private var lastInsightID = ""
+    @Environment(\.scenePhase) private var scenePhase
+    private let insightsTip = InsightsTip()
     @State private var iconSpin = 0.0
     @State private var isOpeningInsights = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -95,27 +104,27 @@ struct DashboardGreeting: View {
     var body: some View {
         HStack(alignment: .headlineCenter, spacing: 10) {
             // The whole headline block opens Insights too; the chevron says it's tappable.
-            Button { openInsights() } label: {
+            Button { openInsights(section: insight?.section) } label: {
             VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    headline
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.65)
-                        .contentTransition(reduceMotion ? .identity : .numericText(value: headlineValue))
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: headlineValue)
+                headline
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .contentTransition(reduceMotion ? .identity : .numericText(value: headlineValue))
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: headlineValue)
+                    .alignmentGuide(.headlineCenter) { $0[VerticalAlignment.center] }
+                // One real insight that rotates; the chevron says the block opens Insights.
+                HStack(spacing: 3) {
+                    Text(insight?.text ?? fallbackDetail)
+                        .contentTransition(.opacity)
                     Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
                 }
-                .alignmentGuide(.headlineCenter) { $0[VerticalAlignment.center] }
-                Text(metric == .today
-                    ? todayDetail
-                    : "\(weeklyHours.formatted(.number.precision(.fractionLength(0...2)))) hours · \(comparisonText)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 if showsGreeting {
                     if let tonight {
                         let name = jobs.first(where: { $0.id == tonight.jobID })?.name ?? "your job"
@@ -133,11 +142,12 @@ struct DashboardGreeting: View {
             .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .popoverTip(insightsTip, arrowEdge: .top)
             .accessibilityElement(children: .combine)
             .accessibilityHint("Opens earnings insights")
 
             Button {
-                openInsights()
+                openInsights(section: nil)
             } label: {
                 VStack(spacing: 0) {
                     ZStack {
@@ -176,13 +186,63 @@ struct DashboardGreeting: View {
             .accessibilityHint("View your earnings trends and best shifts, jobs, and weekdays")
         }
         .padding(.horizontal, 4)
-        .sheet(isPresented: $showsInsights) { EarningsInsightsView() }
+        .sheet(isPresented: $showsInsights) { EarningsInsightsView(initialSection: insightsSection) }
+        // Pick a fresh line on every open or return to the app, then rotate while it's visible.
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            refreshInsight()
+            guard !reduceMotion else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(25))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.5)) { refreshInsight() }
+            }
+        }
+        .onChange(of: allShifts.count, initial: true) { old, count in
+            InsightsTip.loggedShifts = count
+            // New or removed shifts can make the current line wrong, so pick again.
+            if insight == nil || old != count {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { refreshInsight() }
+            }
+        }
+        .onAppear {
+            if insightsDiscoveryCount > 0 { InsightsTip.insightsOpened = true }
+        }
+    }
+
+    private var fallbackDetail: String {
+        metric == .today
+            ? todayDetail
+            : "\(weeklyHours.formatted(.number.precision(.fractionLength(0...2)))) hours · \(comparisonText)"
+    }
+
+    /// Shows a new personal best first (once), otherwise a different insight from last time.
+    private func refreshInsight() {
+        let now = Date()
+        let calendar = Calendar.preferredWeek
+        let everything = (allShifts.isEmpty ? shifts : allShifts).map(\.earningsRecord)
+        let bests = EarningsInsights.personalBests(everything, now: now, calendar: calendar)
+        let fresh = PersonalBestLedger.fresh(bests, shiftCount: everything.count)
+        // All-jobs records would contradict a job-filtered dashboard; they wait for the unfiltered view.
+        let isFiltered = !allShifts.isEmpty && shifts.count != allShifts.count
+        if !isFiltered, let best = fresh.first {
+            PersonalBestLedger.markShown(best)
+            insight = best.insight
+            lastInsightID = best.insight.id
+            return
+        }
+        let pool = EarningsInsights.dashboardInsights(shifts.map(\.earningsRecord), now: now, calendar: calendar)
+        insight = EarningsInsights.pick(pool, avoiding: lastInsightID, seed: Int.random(in: 0..<10_000))
+        if let insight { lastInsightID = insight.id }
     }
 
     /// Flips the cash icon like a coin, holding the sheet back a beat so the spin shows
     /// (iOS sets the sheet's own speed).
-    private func openInsights() {
+    private func openInsights(section: InsightsSection?) {
         guard !isOpeningInsights else { return }
+        insightsSection = section
+        insightsTip.invalidate(reason: .actionPerformed)
+        InsightsTip.insightsOpened = true
         insightsDiscoveryCount = min(insightsDiscoveryCount + 1, 3)
         guard !reduceMotion else {
             showsInsights = true

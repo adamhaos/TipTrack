@@ -33,6 +33,53 @@ struct EarningsInsightsChecks {
             record(date(11, 2), 50, nil), record(date(10, 26), 100, nil), record(date(10, 19), 200, nil)
         ], now: date(11, 2), calendar: calendar)!
         precondition(dst.current == 50 && dst.usual == 150)
-        print("Insights checks passed: weighted hourly rankings, untimed shifts, comparable days, missing history, and DST.")
+        // Dashboard insights: none on thin data, many with history, and no repeat when there's a choice.
+        precondition(EarningsInsights.dashboardInsights([record(date(12, 1), 100, 5)], now: date(12, 2), calendar: calendar).isEmpty)
+        var history: [EarningsRecord] = []
+        for weekOffset in 0..<10 {
+            for (dayOffset, earnings, hours, job) in [(0, 200.0, 5.0, jobA), (2, 150.0, 5.0, jobB), (4, 300.0, 6.0, jobA)] {
+                let day = calendar.date(byAdding: .day, value: -7 * weekOffset + dayOffset, to: date(12, 7))!
+                var entry = record(day, earnings, hours, job)
+                entry.cashTips = earnings * (weekOffset < 3 ? 0.4 : 0.2)
+                entry.creditTips = earnings - entry.cashTips
+                entry.tipOut = weekOffset < 3 ? 0 : earnings * 0.05
+                history.append(entry)
+            }
+        }
+        let today = date(12, 11) // Friday of the newest week.
+        let insights = EarningsInsights.dashboardInsights(history, now: today, calendar: calendar)
+        let kinds = Set(insights.map(\.kind))
+        for expected: DashboardInsight.Kind in [.pace, .bestWeekday, .bestJob, .bestShiftThisMonth, .averagePerShift, .biggestRecentShift, .cashShare, .tipOutShare] {
+            precondition(kinds.contains(expected), "missing \(expected)")
+        }
+        precondition(insights.allSatisfy { !$0.text.isEmpty })
+        let first = EarningsInsights.pick(insights, avoiding: nil, seed: 0)!
+        for seed in 0..<20 {
+            precondition(EarningsInsights.pick(insights, avoiding: first.id, seed: seed)!.id != first.id)
+        }
+        precondition(EarningsInsights.pick([first], avoiding: first.id, seed: 3) == first)
+        precondition(EarningsInsights.pick([], avoiding: nil, seed: 0) == nil)
+        precondition(EarningsInsights.ordinal(2) == "2nd" && EarningsInsights.ordinal(3) == "3rd" && EarningsInsights.ordinal(11) == "11th" && EarningsInsights.ordinal(21) == "21st")
+
+        // Personal bests need history: a big first week isn't "ever", a big week after ten is.
+        precondition(EarningsInsights.personalBests([record(date(12, 7), 5000, 5)], now: today, calendar: calendar).isEmpty)
+        let flat = history.filter { $0.date < date(12, 7) }
+        let record1 = record(date(12, 9), 2000, 5)
+        let bests = EarningsInsights.personalBests(flat + [record1], now: today, calendar: calendar)
+        precondition(bests.contains { $0.kind == .week } && bests.contains { $0.kind == .hourlyShift })
+        precondition(Set(bests.map(\.key)).count == bests.count)
+        precondition(EarningsInsights.personalBests(flat + [record(date(12, 9), 100, 5)], now: today, calendar: calendar).isEmpty)
+
+        // After a save: a top Friday is called out; an ordinary one is not; thin history says nothing.
+        let fridays = history.filter { calendar.component(.weekday, from: $0.date) == 6 }
+        precondition(fridays.count >= 4)
+        let bigFriday = record(date(12, 11), 900, 6)
+        let bigNote = EarningsInsights.postSaveInsight(for: bigFriday.id, in: history + [bigFriday], calendar: calendar)
+        precondition(bigNote?.kind == .weekdayRank && bigNote?.text.hasPrefix("Your best") == true, "\(String(describing: bigNote))")
+        let plainFriday = record(date(12, 11), 50, 6)
+        precondition(EarningsInsights.postSaveInsight(for: plainFriday.id, in: history + [plainFriday], calendar: calendar) == nil)
+        let lonely = record(date(12, 11), 900, 6)
+        precondition(EarningsInsights.postSaveInsight(for: lonely.id, in: [lonely], calendar: calendar) == nil)
+        print("Insights checks passed: weighted hourly rankings, untimed shifts, comparable days, missing history, DST, dashboard insights, personal bests, and post-save notes.")
     }
 }

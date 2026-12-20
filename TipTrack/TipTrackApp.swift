@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 import BackgroundTasks
 import UIKit
+import TipKit
 
 @MainActor
 final class TipTrackAppDelegate: NSObject, UIApplicationDelegate {
@@ -62,7 +63,22 @@ struct TipTrackerApp: App {
         return nil
     }
 
+    /// TipKit, once per launch. Screenshot demos hide tips unless TIPTRACK_SHOW_TIPS=1, which also
+    /// starts the tip store fresh so a tip can be checked again.
+    private static func configureTips() {
+        #if DEBUG && targetEnvironment(simulator)
+        let environment = ProcessInfo.processInfo.environment
+        if environment["TIPTRACK_SHOW_TIPS"] == "1" {
+            try? Tips.resetDatastore()
+        } else if environment["TIPTRACK_SCREENSHOT_DEMO"] == "1" {
+            Tips.hideAllTipsForTesting()
+        }
+        #endif
+        try? Tips.configure([.displayFrequency(.immediate)])
+    }
+
     init() {
+        Self.configureTips()
         let schema = Schema([Shift.self, Job.self])
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.environment["TIPTRACK_SCREENSHOT_DEMO"] == "1" {

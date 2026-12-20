@@ -451,6 +451,13 @@ struct MonthBreakdownView: View {
                                      format: .currency(code: "USD"))
                                     .font(.headline)
                                     .monospacedDigit()
+                                Image(systemName: "info.circle")
+                                    .font(.footnote)
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .explainsTotal(month.date.formatted(.dateTime.month(.wide).year())) {
+                                activeShifts.map(\.earningsRecord)
                             }
                         }
 
@@ -507,6 +514,9 @@ struct MonthBreakdownView: View {
 
             Text("\(week.shifts.count) \(week.shifts.count == 1 ? "shift" : "shifts") · \(week.shifts.reduce(0) { $0 + $1.totalEarnings }, format: .currency(code: "USD"))")
                 .monospacedDigit()
+                .explainsTotal("Week of \(week.startDate.formatted(.dateTime.month(.abbreviated).day()))") {
+                    week.shifts.map(\.earningsRecord)
+                }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -554,6 +564,23 @@ struct WeekBreakdownView: View {
 
     private var breakdownList: some View {
             List {
+                let weekShifts = week.shifts.filter { $0.deletedAt == nil }
+                Section {
+                    HStack {
+                        Label("Week Total", systemImage: "banknote")
+                        Spacer()
+                        Text(weekShifts.reduce(0) { $0 + $1.totalEarnings }, format: .currency(code: "USD"))
+                            .font(.headline)
+                            .monospacedDigit()
+                        Image(systemName: "info.circle")
+                            .font(.footnote)
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .explainsTotal("Week of \(week.date.formatted(.dateTime.month(.abbreviated).day()))") {
+                        weekShifts.map(\.earningsRecord)
+                    }
+                }
                 ForEach(daysInWeek, id: \.self) { day in
                     let dailyShifts = week.shifts.filter { $0.deletedAt == nil && Calendar.preferredWeek.isDate($0.date, inSameDayAs: day) }
                     
