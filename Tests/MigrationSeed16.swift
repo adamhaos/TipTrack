@@ -12,6 +12,11 @@ struct MigrationSeed16 {
         let container = try ModelContainer(for: schema,
             configurations: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
         let context = ModelContext(container)
+        // "empty": a 1.6 store that was opened but never had a shift or job saved.
+        if CommandLine.arguments.count > 2, CommandLine.arguments[2] == "empty" {
+            try context.save()
+            return
+        }
         let job = Job(name: "Harbor & Vine", colorHex: "#007AFF", isDefault: true)
         context.insert(job)
         for index in 0..<40 {

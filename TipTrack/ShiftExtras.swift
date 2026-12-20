@@ -72,14 +72,28 @@ nonisolated enum ShiftTimes {
            let next = calendar.date(byAdding: .day, value: 1, to: resolvedStart) {
             resolvedStart = next
         }
-        // The end's clock time on the start's day, or the next calendar day when that isn't
-        // after the start (calendar days, so a clock change doesn't shift the end by an hour).
+        // The end's clock time on the start's day, or the next calendar day when that's before
+        // the start (calendar days, so a clock change doesn't shift the end by an hour).
         var resolvedEnd = on(resolvedStart, at: end, calendar: calendar)
-        if resolvedEnd <= resolvedStart,
+        // The same start and end clock time stays zero hours, not a whole day.
+        if resolvedEnd < resolvedStart,
            let nextDay = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: resolvedStart)) {
             resolvedEnd = on(nextDay, at: end, calendar: calendar)
         }
         return (resolvedStart, resolvedEnd)
+    }
+}
+
+extension ShiftTimes {
+    /// A past-midnight shift logged in the small hours (9 PM–3 AM, logged at 3:15 AM) belongs to
+    /// the night before, not tonight. Times that already fit, or don't cross midnight, are kept.
+    static func endingByNow(_ times: (start: Date, end: Date), now: Date,
+                            calendar: Calendar = .current) -> (start: Date, end: Date) {
+        guard times.start > now, !calendar.isDate(times.start, inSameDayAs: times.end),
+              let start = calendar.date(byAdding: .day, value: -1, to: times.start),
+              let end = calendar.date(byAdding: .day, value: -1, to: times.end),
+              end <= now.addingTimeInterval(2 * 3600) else { return times }
+        return (start, end)
     }
 }
 

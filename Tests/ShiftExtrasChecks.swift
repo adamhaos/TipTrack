@@ -29,6 +29,18 @@ struct ShiftExtrasChecks {
         precondition(ShiftTimes.hours(start: at(18, 17), end: at(18, 17, 30), breakMinutes: 30) == nil)
         precondition(ShiftTimes.hours(start: at(18, 17), end: at(18, 17), breakMinutes: 0) == nil)
         precondition(ShiftTimes.hours(start: at(18, 17), end: at(20, 17), breakMinutes: 0) == nil)
+        // Logged at 3:16 AM, a 9 PM–3 AM shift was last night; a 5–11 PM one is still tonight.
+        let early = at(20, 3, 16)
+        let lastNight = ShiftTimes.endingByNow(ShiftTimes.resolve(day: early, start: at(1, 21), end: at(1, 3), calendar: calendar),
+                                               now: early, calendar: calendar)
+        precondition(lastNight.start == at(19, 21) && lastNight.end == at(20, 3))
+        let tonight = ShiftTimes.endingByNow(ShiftTimes.resolve(day: early, start: at(1, 17), end: at(1, 23), calendar: calendar),
+                                             now: early, calendar: calendar)
+        precondition(tonight.start == at(20, 17))
+        let lateNight = at(20, 22)
+        let inProgress = ShiftTimes.endingByNow(ShiftTimes.resolve(day: lateNight, start: at(1, 21), end: at(1, 3), calendar: calendar),
+                                                now: lateNight, calendar: calendar)
+        precondition(inProgress.start == at(20, 21))
         // The night the clocks go back (Nov 1, 2026 in New York): 10 PM to 6 AM is nine real hours.
         let fallBack = ShiftTimes.resolve(day: calendar.date(from: DateComponents(year: 2026, month: 10, day: 31, hour: 12))!,
             start: at(1, 22), end: at(1, 6), calendar: calendar)
@@ -89,6 +101,9 @@ struct ShiftExtrasChecks {
         let halfTimes = TipTrackCSV.parse(TipTrackCSV.header + "\n" +
             "2026-10-02,Cafe,10,20,5,15,25,6,0,\"\",\"a, b\",2026-10-02 17:00,nonsense,abc").rows
         precondition(halfTimes.count == 1 && halfTimes[0].startTime == nil && halfTimes[0].tags == "a, b" && halfTimes[0].breakMinutes == 0)
+        // A break without times isn't kept.
+        let breakOnly = TipTrackCSV.parse(TipTrackCSV.header + "\n" + "2026-10-02,Cafe,10,20,5,15,25,6,0,\"\",,,,45").rows
+        precondition(breakOnly.count == 1 && breakOnly[0].breakMinutes == 0)
         // Without the 1.7 header, columns after Notes mean nothing, as before.
         let handEdited = TipTrackCSV.parse("Date,Job,Credit,Cash,Out,Net,Total,Hours,Rate,Notes,My Column,A,B,C\n" +
             "2026-10-02,Cafe,10,20,5,15,25,6,0,\"\",VIP,2026-10-02 17:00,2026-10-02 23:00,30").rows
@@ -101,7 +116,25 @@ struct ShiftExtrasChecks {
             hoursWorked: row.hoursWorked, hourlyRate: row.hourlyRate)))
 
         if CommandLine.arguments.count > 1 { try checkMigratedStore(CommandLine.arguments[1]) }
-        print("Shift extras checks passed: tags, hours from times, day cutoff, CSV with and without the new columns\(CommandLine.arguments.count > 1 ? ", and opening a 1.6 store" : "").")
+        if CommandLine.arguments.count > 2 { try checkEmptyMigratedStore(CommandLine.arguments[2]) }
+        print("Shift extras checks passed: tags, hours from times, day cutoff, CSV with and without the new columns\(CommandLine.arguments.count > 1 ? ", and opening a 1.6 store\(CommandLine.arguments.count > 2 ? " (full and empty)" : "")" : "").")
+    }
+
+    /// A 1.6 store with nothing in it opens, stays empty, and takes a new shift with the new fields.
+    static func checkEmptyMigratedStore(_ path: String) throws {
+        let schema = Schema([Shift.self, Job.self])
+        let container = try ModelContainer(for: schema,
+            configurations: ModelConfiguration(schema: schema, url: URL(fileURLWithPath: path), cloudKitDatabase: .none))
+        let context = ModelContext(container)
+        let shiftCount = try context.fetchCount(FetchDescriptor<Shift>())
+        let jobCount = try context.fetchCount(FetchDescriptor<Job>())
+        precondition(shiftCount == 0 && jobCount == 0)
+        let shift = Shift(date: Date(), creditTip: 10, cashTip: 0, barTipOut: 0, hoursWorked: 1, hourlyRate: 0, notes: "", job: nil)
+        shift.tags = "Patio"
+        context.insert(shift)
+        try context.save()
+        let saved = try ModelContext(container).fetch(FetchDescriptor<Shift>())
+        precondition(saved.count == 1 && saved[0].tags == "Patio")
     }
 
     /// Opens the store the 1.6 models wrote and checks every field against what was written.

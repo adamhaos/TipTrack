@@ -6,7 +6,8 @@ struct ShiftTagRow: View {
     @Binding var tags: [String]
     let suggestions: [String]
     var isEditing: FocusState<Bool>.Binding
-    @State private var newTag = ""
+    /// The tag being typed, kept by the form so Save can include it before Return is pressed.
+    @Binding var newTag: String
     @State private var isAdding = false
 
     var body: some View {
@@ -30,6 +31,8 @@ struct ShiftTagRow: View {
                         .submitLabel(.done)
                         .textInputAutocapitalization(.words)
                         .onSubmit(commit)
+                        // Focus once the field exists; set in the same tap it can be dropped.
+                        .onAppear { isEditing.wrappedValue = true }
                         .font(.caption.weight(.semibold))
                         .frame(width: 110)
                         .padding(.horizontal, 10)
@@ -38,7 +41,6 @@ struct ShiftTagRow: View {
                 } else {
                     Button {
                         isAdding = true
-                        isEditing.wrappedValue = true
                     } label: {
                         Label("Tag", systemImage: "plus")
                             .font(.caption.weight(.semibold))
@@ -62,9 +64,12 @@ struct ShiftTagRow: View {
         newTag = ""
         isAdding = false
         isEditing.wrappedValue = false
-        if !typed.trimmingCharacters(in: .whitespaces).isEmpty {
-            tags = ShiftTags.normalize(tags + [typed])
-        }
+        tags = Self.including(typed, in: tags)
+    }
+
+    /// The tags with a typed one added, if anything was typed.
+    static func including(_ typed: String, in tags: [String]) -> [String] {
+        typed.trimmingCharacters(in: .whitespaces).isEmpty ? tags : ShiftTags.normalize(tags + [typed])
     }
 
     private func chip(_ tag: String, selected: Bool, action: @escaping () -> Void) -> some View {

@@ -27,6 +27,11 @@ enum PersonalBestLedger {
 
     static func markShown(_ best: PersonalBest) { remember([best.key]) }
 
+    /// Lets a best be celebrated again, for when the shift that set it is undone.
+    static func forget(_ key: String) {
+        defaults.set(shownKeys.filter { $0 != key }, forKey: shownKey)
+    }
+
     private static var shownKeys: [String] { defaults.stringArray(forKey: shownKey) ?? [] }
 
     /// Keeps keys in the order they were seen and drops the oldest, never a current one.

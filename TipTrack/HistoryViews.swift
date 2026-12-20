@@ -444,7 +444,9 @@ struct MonthBreakdownView: View {
     }
 
     private var activeShifts: [Shift] {
-        month.shifts.filter { $0.deletedAt == nil }.sorted { $0.date > $1.date }
+        // Checks the month again, so a shift moved to another month in an edit leaves it.
+        month.shifts.filter { $0.deletedAt == nil && Calendar.current.isDate($0.date, equalTo: month.date, toGranularity: .month) }
+            .sorted { $0.date > $1.date }
     }
 
     private var groupedWeeks: [WeekGroup] {
@@ -678,6 +680,9 @@ struct EditShiftSheet: View {
     @State private var endInput: Date?
     @State private var breakInput = 0
     @FocusState private var isEditingTag: Bool
+    @State private var pendingTag = ""
+    /// The times and break hours were last worked out from, so only a real change refills them.
+    @State private var timesBaseline: TimesKey?
     @AppStorage(FeatureKeys.shiftTags) private var shiftTagsEnabled = false
     @AppStorage(FeatureKeys.shiftTimes) private var shiftTimesEnabled = false
     @AppStorage(FeatureKeys.dayEndsAt) private var dayEndsAt = 0
@@ -756,6 +761,7 @@ struct EditShiftSheet: View {
     private var hasChanges: Bool {
         guard let original else { return false }
         return receiptChanged || original != currentSnapshot
+            || !pendingTag.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     private var showsNotes: Bool { shiftNotesEnabled || !shift.notes.isEmpty }
@@ -763,15 +769,23 @@ struct EditShiftSheet: View {
     private var showsTags: Bool { shiftTagsEnabled || !shift.tags.isEmpty }
     private var showsTimes: Bool { shiftTimesEnabled || shift.startTime != nil }
 
+    private struct TimesKey: Equatable {
+        var start: Date?
+        var end: Date?
+        var breakMinutes: Int
+    }
+
+    private var timesKey: TimesKey { TimesKey(start: startInput, end: endInput, breakMinutes: breakInput) }
+
     private func applyTimesToHours() {
-        // Loading the shift isn't an edit: only recompute once the times really change.
-        guard let original, let startInput, let endInput else { return }
-        let now = currentSnapshot
-        guard original.start != now.start || original.end != now.end || original.breakMinutes != now.breakMinutes else { return }
+        // Loading the shift isn't an edit; every change after that, even back to how it was, is.
+        guard original != nil, timesKey != timesBaseline else { return }
+        timesBaseline = timesKey
+        guard let startInput, let endInput else { return }
         let times = ShiftTimes.resolve(day: shiftDate, start: startInput, end: endInput, cutoffHour: dayEndsAt)
-        if let hours = ShiftTimes.hours(start: times.start, end: times.end, breakMinutes: breakInput) {
-            hoursWorkedInput = Self.decimal(hours)
-        }
+        // A break as long as the shift leaves no hours to keep.
+        hoursWorkedInput = ShiftTimes.hours(start: times.start, end: times.end, breakMinutes: breakInput)
+            .map(Self.decimal) ?? ""
     }
 
     private var fieldOrder: [EditField] {
@@ -885,7 +899,7 @@ struct EditShiftSheet: View {
                 .onChange(of: breakInput) { _, _ in applyTimesToHours() }
                 if showsTags {
                     Section {
-                        ShiftTagRow(tags: $tagsInput, suggestions: tagSuggestions, isEditing: $isEditingTag)
+                        ShiftTagRow(tags: $tagsInput, suggestions: tagSuggestions, isEditing: $isEditingTag, newTag: $pendingTag)
                     } header: {
                         FormSectionHeader("Tags", systemImage: "tag", color: .pink)
                     }
@@ -954,6 +968,7 @@ struct EditShiftSheet: View {
                 startInput = shift.startTime
                 endInput = shift.endTime
                 breakInput = shift.breakMinutes
+                timesBaseline = TimesKey(start: shift.startTime, end: shift.endTime, breakMinutes: shift.breakMinutes)
                 if showsTags {
                     let tagged = (try? modelContext.fetch(FetchDescriptor<Shift>(
                         predicate: #Predicate { $0.tags != "" && $0.deletedAt == nil }))) ?? []
@@ -1091,8 +1106,9 @@ struct EditShiftSheet: View {
         shift.notes = notesInput.trimmingCharacters(in: .whitespacesAndNewlines)
         shift.hiddenFromInsights = !includeInInsights
         // Only touch the 1.7 fields when they changed, so an untouched shift stays as it was.
-        if let original, original.tags != ShiftTags.encode(tagsInput) {
-            shift.tags = ShiftTags.encode(tagsInput)
+        let finalTags = ShiftTagRow.including(pendingTag, in: tagsInput)
+        if let original, original.tags != ShiftTags.encode(finalTags) {
+            shift.tags = ShiftTags.encode(finalTags)
         }
         if let original, original.start != currentSnapshot.start || original.end != currentSnapshot.end
             || original.breakMinutes != currentSnapshot.breakMinutes || original.date != currentSnapshot.date {
@@ -1256,7 +1272,10 @@ struct YearBreakdownView: View {
         var id: String { key }
     }
 
-    private var activeShifts: [Shift] { year.shifts.filter { $0.deletedAt == nil } }
+    // Checks the year again, so a shift moved to another year in an edit leaves this total.
+    private var activeShifts: [Shift] {
+        year.shifts.filter { $0.deletedAt == nil && Calendar.current.component(.year, from: $0.date) == year.year }
+    }
 
     private var months: [MonthPick] {
         let cal = Calendar.current

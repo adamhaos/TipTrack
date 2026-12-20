@@ -64,6 +64,13 @@ struct LogAndTotalsView: View {
     @AppStorage(FeatureKeys.shiftTimes) private var shiftTimesEnabled = false
     @AppStorage(FeatureKeys.dayEndsAt) private var dayEndsAt = 0
     @State private var tagsInput: [String] = []
+    @State private var pendingTag = ""
+    /// Tags from earlier shifts to pick from, gathered when the form opens.
+    @State private var recentTags: [String] = []
+    /// Times filled from a scheduled shift, so they can follow a job or date change.
+    @State private var scheduledFill: ScheduledFill?
+    /// The personal best the last save celebrated, so Undo can take it back.
+    @State private var savedBestKey: String?
     @State private var startInput: Date?
     @State private var endInput: Date?
     @State private var breakInput = 0
@@ -206,8 +213,13 @@ struct LogAndTotalsView: View {
             endTime: endInput, breakMinutes: breakInput, scheduledEventID: scheduledEventID)
     }
 
-    private var recentTags: [String] {
-        ShiftTags.recent(shifts.lazy.filter { !$0.tags.isEmpty }.map { ($0.date, $0.tags) })
+    private struct ScheduledFill: Equatable {
+        var start: Date
+        var end: Date
+    }
+
+    private func loadRecentTags() {
+        recentTags = ShiftTags.recent(shifts.lazy.filter { !$0.tags.isEmpty }.map { ($0.date, $0.tags) })
     }
 
     /// What the shift in the form would add to your earnings.
@@ -435,6 +447,7 @@ struct LogAndTotalsView: View {
         let order = entryFieldOrder
         let index = order.firstIndex(of: activeField) ?? 0
         isEditingNotes = false
+        isEditingTag = false
         activeField = order[(index + step + order.count) % order.count]
     }
 
@@ -857,7 +870,12 @@ struct LogAndTotalsView: View {
             }
             .onChange(of: AppRoute.shared.logRequest) { _, _ in handleLogRoute() }
             .onChange(of: draftContent) { _, content in
-                guard hasCheckedDraft, content != restoredDraftContent else { return }
+                guard hasCheckedDraft else { return }
+                if let restoredDraftContent {
+                    // Restoring isn't a change; after the first real one, every change is saved.
+                    guard content != restoredDraftContent else { return }
+                    self.restoredDraftContent = nil
+                }
                 var draft = content
                 draft.savedAt = Date()
                 draft.save()
@@ -872,7 +890,10 @@ struct LogAndTotalsView: View {
                     chooseAutomaticJob()
                     if jobs.contains(where: { $0.latitude != nil }) { JobLocationManager.shared.request() }
                 }
-                if expanded { prefillScheduledHours() }
+                if expanded {
+                    if shiftTagsEnabled { loadRecentTags() }
+                    prefillScheduledHours()
+                }
             }
             .onChange(of: selectedDate) { _, _ in
                 if selectedDate != scheduledEventDate {
@@ -881,6 +902,8 @@ struct LogAndTotalsView: View {
                 }
                 if automaticJobSelection && !manuallySelectedJob { chooseAutomaticJob() }
                 prefillScheduledHours()
+                // A clock change or the day cutoff can change the hours between the same times.
+                applyTimesToHours(onlyIfFilled: true)
             }
             .onChange(of: selectedJob?.id) { _, _ in prefillScheduledHours() }
             .onChange(of: JobLocationManager.shared.location) { _, _ in
@@ -1335,7 +1358,7 @@ struct LogAndTotalsView: View {
                         .background(Color(UIColor.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
                 }
                 if shiftTagsEnabled {
-                    ShiftTagRow(tags: $tagsInput, suggestions: recentTags, isEditing: $isEditingTag)
+                    ShiftTagRow(tags: $tagsInput, suggestions: recentTags, isEditing: $isEditingTag, newTag: $pendingTag)
                 }
             }
             .onChange(of: startInput) { _, _ in applyTimesToHours() }
@@ -1412,6 +1435,7 @@ struct LogAndTotalsView: View {
 
         return Button {
             isEditingNotes = false
+            isEditingTag = false
             activeField = field
         } label: {
             HStack {
@@ -1441,6 +1465,7 @@ struct LogAndTotalsView: View {
 
         return Button {
             isEditingNotes = false
+            isEditingTag = false
             activeField = .hoursWorked
         } label: {
             HStack {
@@ -1479,6 +1504,7 @@ struct LogAndTotalsView: View {
 
     /// A personal best first (once each), otherwise how this shift ranks, or nothing.
     private func noteForSave(of shift: Shift) -> DashboardInsight? {
+        savedBestKey = nil
         // The saved shift's current values, whether or not the query has caught up yet.
         var records = shifts.filter { $0.id != shift.id }.map(\.earningsRecord)
         records.append(shift.earningsRecord)
@@ -1491,6 +1517,7 @@ struct LogAndTotalsView: View {
         }
         if let best = mine.first {
             PersonalBestLedger.markShown(best)
+            savedBestKey = best.key
             return best.insight
         }
         return EarningsInsights.postSaveInsight(for: shift.id, in: records, calendar: calendar)
@@ -1655,9 +1682,9 @@ struct LogAndTotalsView: View {
             )
             modelContext.insert(newShift)
             newShift.scheduledEventID = scheduledEventID
-            if shiftTagsEnabled { newShift.tags = ShiftTags.encode(tagsInput) }
+            if shiftTagsEnabled { newShift.tags = ShiftTags.encode(ShiftTagRow.including(pendingTag, in: tagsInput)) }
             if shiftTimesEnabled, let startInput, let endInput {
-                let times = ShiftTimes.resolve(day: selectedDate, start: startInput, end: endInput, cutoffHour: dayEndsAt)
+                let times = resolvedTimes(start: startInput, end: endInput)
                 newShift.startTime = times.start
                 newShift.endTime = times.end
                 newShift.breakMinutes = breakInput
@@ -1732,16 +1759,25 @@ struct LogAndTotalsView: View {
     /// Fills Hours Worked from a scheduled shift on the selected day and job.
     /// Hours the person typed are never replaced; hours we filled follow job/date changes.
     private func prefillScheduledHours() {
-        guard isFormExpanded, hoursWorkedInput.isEmpty || hoursWorkedInput == prefilledHours else { return }
+        // Times we filled from the schedule (and the hours from them) follow along until changed.
+        let timesFromSchedule = scheduledFill.map { startInput == $0.start && endInput == $0.end } ?? false
+        let hoursAreOurs = hoursWorkedInput.isEmpty || hoursWorkedInput == prefilledHours
+            || (timesFromSchedule && hoursWorkedInput == hoursFromTimes)
+        guard isFormExpanded, hoursAreOurs else { return }
         let matches = ScheduleStore.shared.events.filter { event in
             !event.allDay && event.end > event.start &&
                 Calendar.current.isDate(event.start, inSameDayAs: selectedDate) &&
                 (selectedJob == nil || event.jobID == selectedJob?.id)
         }
         guard let event = matches.first(where: { $0.id == scheduledEventID }) ?? matches.first else {
-            if prefilledHours != nil {
+            if prefilledHours != nil || timesFromSchedule {
                 hoursWorkedInput = ""
                 prefilledHours = nil
+            }
+            if timesFromSchedule {
+                startInput = nil
+                endInput = nil
+                scheduledFill = nil
             }
             return
         }
@@ -1752,9 +1788,10 @@ struct LogAndTotalsView: View {
             : hours
         hoursWorkedInput = trimmed
         prefilledHours = trimmed
-        if shiftTimesEnabled, startInput == nil {
+        if shiftTimesEnabled, startInput == nil || timesFromSchedule {
             startInput = event.start
             endInput = event.end
+            scheduledFill = ScheduledFill(start: event.start, end: event.end)
         }
     }
 
@@ -1769,14 +1806,23 @@ struct LogAndTotalsView: View {
     }
 
     /// Fills Hours Worked from the start and end times, less the break.
-    private func applyTimesToHours() {
+    /// With `onlyIfFilled`, hours the person typed are left alone.
+    private func applyTimesToHours(onlyIfFilled: Bool = false) {
+        let filledFromTimes = hoursFromTimes != nil && hoursWorkedInput == hoursFromTimes
+        if onlyIfFilled && !filledFromTimes { return }
         guard let startInput, let endInput else {
-            if let hoursFromTimes, hoursWorkedInput == hoursFromTimes { hoursWorkedInput = "" }
+            if filledFromTimes { hoursWorkedInput = "" }
             hoursFromTimes = nil
             return
         }
-        let times = ShiftTimes.resolve(day: selectedDate, start: startInput, end: endInput, cutoffHour: dayEndsAt)
-        guard let hours = ShiftTimes.hours(start: times.start, end: times.end, breakMinutes: breakInput) else { return }
+        let times = resolvedTimes(start: startInput, end: endInput)
+        guard let hours = ShiftTimes.hours(start: times.start, end: times.end, breakMinutes: breakInput) else {
+            // A break as long as the shift leaves nothing: don't keep hours from earlier times.
+            if filledFromTimes || hoursWorkedInput == prefilledHours { hoursWorkedInput = "" }
+            hoursFromTimes = nil
+            prefilledHours = nil
+            return
+        }
         let text = hours.formatted(.number.precision(.fractionLength(0...2)).grouping(.never)
             .locale(Locale(identifier: "en_US_POSIX")))
         hoursWorkedInput = text
@@ -1784,8 +1830,17 @@ struct LogAndTotalsView: View {
         prefilledHours = nil
     }
 
+    /// The times as they'll be saved: on the shift's day, after the day cutoff, and not tonight
+    /// when a past-midnight shift is logged after it ends.
+    private func resolvedTimes(start: Date, end: Date) -> (start: Date, end: Date) {
+        ShiftTimes.endingByNow(ShiftTimes.resolve(day: selectedDate, start: start, end: end, cutoffHour: dayEndsAt),
+                               now: Date())
+    }
+
     private func clearExtraInputs() {
         tagsInput = []
+        pendingTag = ""
+        scheduledFill = nil
         startInput = nil
         endInput = nil
         breakInput = 0
@@ -1820,6 +1875,8 @@ struct LogAndTotalsView: View {
             manuallySelectedJob = true
         }
         scheduledEventID = draft.scheduledEventID
+        // Without this, the date change below would unlink the scheduled shift.
+        scheduledEventDate = draft.scheduledEventID == nil ? nil : draft.date
         restoredDraftContent = draftContent
         isShowingRestoredDraft = true
     }
@@ -1846,9 +1903,23 @@ struct LogAndTotalsView: View {
         selectedJob = JobLocationManager.shared.suggestedJob(jobs: jobs, date: selectedDate)
     }
 
+    /// Clears a draft brought back from an earlier launch, so a new entry doesn't mix into it.
+    private func setAsideRestoredDraft() {
+        guard isShowingRestoredDraft else { return }
+        creditInput = ""
+        cashInput = ""
+        barTipOutInput = ""
+        hoursWorkedInput = ""
+        hourlyRateInput = ""
+        notesInput = ""
+        prefilledHours = nil
+        clearExtraInputs()
+    }
+
     private func handleLogRoute() {
         guard AppRoute.shared.logRequest != nil else { return }
         closeTopPanel()
+        if AppRoute.shared.event != nil || AppRoute.shared.logDate != nil { setAsideRestoredDraft() }
         if let event = AppRoute.shared.event {
             selectedDate = event.start
             selectedJob = jobs.first { $0.id == event.jobID }
@@ -1901,6 +1972,7 @@ struct LogAndTotalsView: View {
     private func finishLiveShift() async {
         guard let active = liveShift.current else { return }
         closeTopPanel()
+        setAsideRestoredDraft()
         let durationHours = max(0.25, Date().timeIntervalSince(active.startedAt) / 3600.0)
         selectedDate = DayCutoff.shiftDate(for: active.startedAt, cutoffHour: dayEndsAt)
         if shiftTimesEnabled {
@@ -1931,6 +2003,8 @@ struct LogAndTotalsView: View {
 
         ReceiptStore.remove(named: receiptName)
         undoTask?.cancel()
+        if let savedBestKey { PersonalBestLedger.forget(savedBestKey) }
+        savedBestKey = nil
 
         withAnimation {
             undoableShift = nil

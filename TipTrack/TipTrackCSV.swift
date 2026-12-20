@@ -127,7 +127,8 @@ enum TipTrackCSV {
                 startTime = nil
                 endTime = nil
             }
-            let breakMinutes = Int(extra(13)).map { min(max($0, 0), 24 * 60) } ?? 0
+            // A break only means something with the times it came off.
+            let breakMinutes = startTime == nil ? 0 : Int(extra(13)).map { min(max($0, 0), 24 * 60) } ?? 0
 
             rows.append(
                 Row(

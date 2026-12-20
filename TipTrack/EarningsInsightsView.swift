@@ -15,6 +15,7 @@ struct EarningsInsightsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shiftToEdit: Shift?
     /// The year the "This year" card shows; nil means the newest year with shifts.
     @State private var chosenYear: Int?
@@ -122,8 +123,9 @@ struct EarningsInsightsView: View {
             }
             .task {
                 guard let initialSection else { return }
+                // A little below the top, so the section's header stays in view above it.
                 try? await Task.sleep(for: .milliseconds(350))
-                withAnimation { proxy.scrollTo(initialSection, anchor: .top) }
+                withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(initialSection, anchor: UnitPoint(x: 0.5, y: 0.12)) }
             }
             }
             .protectEarnings()
@@ -292,7 +294,6 @@ struct EarningsInsightsView: View {
         let years = EarningsInsights.years(records, calendar: calendar)
         let year = chosenYear.flatMap { years.contains($0) ? $0 : nil } ?? years.first
         if let year, let summary = EarningsInsights.yearSummary(records, year: year, now: Date(), calendar: calendar) {
-            let index = years.firstIndex(of: year) ?? 0
             let isCurrent = year == calendar.component(.year, from: Date())
             Section {
                 VStack(alignment: .leading, spacing: 10) {
@@ -317,7 +318,9 @@ struct EarningsInsightsView: View {
                             }
                         }
                         Spacer()
-                        if let last = summary.lastYearSamePoint, last > 0 {
+                        // Against a year with barely anything logged, a percentage means little;
+                        // the line below still gives last year's total.
+                        if let last = summary.lastYearSamePoint, last > 0, abs((summary.earnings - last) / last) <= 3 {
                             let change = (summary.earnings - last) / last
                             Label(EarningsInsights.percent(abs(change)), systemImage: change >= 0 ? "arrow.up.right" : "arrow.down.right")
                                 .font(.caption.weight(.semibold))
@@ -353,11 +356,6 @@ struct EarningsInsightsView: View {
                 }
                 .padding(.vertical, 2)
                 .id(InsightsSection.thisYear)
-                .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { value in
-                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                    let next = value.translation.width < 0 ? index - 1 : index + 1
-                    if years.indices.contains(next) { chosenYear = years[next] }
-                })
             } header: {
                 HStack {
                     Text(isCurrent ? "This year" : "Year")

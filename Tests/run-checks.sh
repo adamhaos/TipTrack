@@ -15,10 +15,11 @@ xcrun swiftc -module-cache-path "$check_dir/cache" \
 xcrun swiftc -module-cache-path "$check_dir/cache" \
     Tests/Fixtures/Models-1.6.swift Tests/MigrationSeed16.swift -o "$check_dir/seed16"
 "$check_dir/seed16" "$check_dir/migration.store"
+"$check_dir/seed16" "$check_dir/migration-empty.store" empty
 xcrun swiftc -module-cache-path "$check_dir/cache" \
     TipTrack/Models.swift TipTrack/ShiftExtras.swift TipTrack/TipTrackCSV.swift TipTrack/CalendarFeed.swift \
     TipTrack/TipTrackSiriRules.swift Tests/ShiftExtrasChecks.swift -o "$check_dir/extras"
-"$check_dir/extras" "$check_dir/migration.store"
+"$check_dir/extras" "$check_dir/migration.store" "$check_dir/migration-empty.store"
 # Compile the exact production parser without the camera/SwiftUI interface.
 python3 - "$check_dir/ReceiptParser.swift" <<'PY'
 from pathlib import Path

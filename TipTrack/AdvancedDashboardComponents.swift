@@ -24,6 +24,13 @@ struct DashboardGreeting: View {
     @Bindable private var schedule = ScheduleStore.shared
     @AppStorage(FeatureKeys.headlineMetric) private var storedMetric = DashboardHeadlineMetric.today.rawValue
 
+    private struct RefreshKey: Equatable {
+        var phase: ScenePhase
+        var shownCount: Int
+        var allCount: Int
+        var shownTotal: Double
+    }
+
     private var greeting: String {
         switch Calendar.current.component(.hour, from: Date()) {
         case 5..<12: "Good morning"
@@ -187,8 +194,10 @@ struct DashboardGreeting: View {
         }
         .padding(.horizontal, 4)
         .sheet(isPresented: $showsInsights) { EarningsInsightsView(initialSection: insightsSection) }
-        // Pick a fresh line on every open or return to the app, then rotate while it's visible.
-        .task(id: scenePhase) {
+        // Pick a fresh line on every open, return to the app or change to the shifts shown (a new
+        // shift, an edit, a job filter), then rotate while it's visible.
+        .task(id: RefreshKey(phase: scenePhase, shownCount: shifts.count, allCount: allShifts.count,
+                             shownTotal: shifts.reduce(0) { $0 + $1.totalEarnings })) {
             guard scenePhase == .active else { return }
             refreshInsight()
             guard !reduceMotion else { return }
@@ -198,12 +207,8 @@ struct DashboardGreeting: View {
                 withAnimation(.easeInOut(duration: 0.5)) { refreshInsight() }
             }
         }
-        .onChange(of: allShifts.count, initial: true) { old, count in
+        .onChange(of: allShifts.count, initial: true) { _, count in
             InsightsTip.loggedShifts = count
-            // New or removed shifts can make the current line wrong, so pick again.
-            if insight == nil || old != count {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { refreshInsight() }
-            }
         }
         .onAppear {
             if insightsDiscoveryCount > 0 { InsightsTip.insightsOpened = true }
@@ -436,8 +441,9 @@ struct SevenDayDashboardStrip: View {
                         // One dot per job in its color, matching the month calendar.
                         HStack(spacing: 2) {
                             if dotJobs.isEmpty {
+                                // A shift with no job still shows as logged, in gray.
                                 Circle()
-                                    .fill(colorfulTheme ? dayColor.opacity(0.3) : Color.secondary.opacity(0.2))
+                                    .fill(logged ? Color.secondary : (colorfulTheme ? dayColor.opacity(0.3) : Color.secondary.opacity(0.2)))
                                     .frame(width: 5, height: 5)
                             } else {
                                 ForEach(dotJobs.prefix(4), id: \.self) { jobID in
@@ -465,7 +471,7 @@ struct SevenDayDashboardStrip: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(dayLabel(day, jobIDs: dotJobs))
+                .accessibilityLabel(dayLabel(day, jobIDs: dotJobs, logged: logged))
                 .accessibilityHint("Shows statistics for this day")
             }
         }
@@ -475,10 +481,11 @@ struct SevenDayDashboardStrip: View {
         jobs.first(where: { $0.id == id }).map { Color(hex: $0.colorHex) } ?? .secondary
     }
 
-    private func dayLabel(_ day: Date, jobIDs: [UUID]) -> String {
+    private func dayLabel(_ day: Date, jobIDs: [UUID], logged: Bool = false) -> String {
         let names = jobIDs.compactMap { id in jobs.first(where: { $0.id == id })?.name }
         let date = day.formatted(date: .complete, time: .omitted)
-        return names.isEmpty ? date : "\(date), \(names.joined(separator: ", "))"
+        if names.isEmpty { return logged ? "\(date), shift logged" : date }
+        return "\(date), \(names.joined(separator: ", "))"
     }
 }
 
