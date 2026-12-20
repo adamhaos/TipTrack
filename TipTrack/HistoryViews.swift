@@ -52,11 +52,10 @@ struct WeeklyHistoryView: View {
         }.sorted { $0.date > $1.date }
     }
     
-    private var olderMonthlyGroups: [(key: String, date: Date, shifts: [Shift])] {
+    /// Every month, current one included, with all of its shifts (even ones also shown in Recent weeks).
+    private var monthlyGroups: [(key: String, date: Date, shifts: [Shift])] {
         let cal = Calendar.current
-        let olderShifts = shifts.filter { $0.date < sixWeeksAgo }
-        
-        let grouped = Dictionary(grouping: olderShifts) { shift in
+        let grouped = Dictionary(grouping: shifts) { shift in
             let comps = cal.dateComponents([.year, .month], from: shift.date)
             return "\(comps.year ?? 0)-\(comps.month ?? 0)"
         }
@@ -101,44 +100,46 @@ struct WeeklyHistoryView: View {
                                 .bold()
                                 .padding(.horizontal)
                             
-                            LazyVGrid(columns: columns, spacing: 12) {
+                            LazyVGrid(columns: columns, spacing: 10) {
                                 let visibleWeeks = Array(recentWeeklyGroups.prefix(isExpanded ? recentWeeklyGroups.count : (textSize.isAccessibilitySize ? 1 : 2)))
                                 ForEach(Array(visibleWeeks.enumerated()), id: \.element.key) { index, week in
                                     Button {
                                         onRequestExpand?()
                                         selectedWeekForBreakdown = week
                                     } label: {
-                                        VStack(alignment: .leading, spacing: isExpanded ? 12 : 8) {
+                                        VStack(alignment: .leading, spacing: isExpanded ? 5 : 4) {
                                             HStack {
                                                 Text(week.date.formatted(.dateTime.month(.abbreviated).day()))
-                                                    .font(.subheadline.weight(.semibold))
+                                                    .font(.footnote.weight(.semibold))
                                                 Spacer(minLength: 0)
                                                 Image(systemName: "chevron.right")
                                                     .font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
                                             }
                                             RollingCurrencyText(amount: week.shifts.reduce(0) { $0 + $1.totalEarnings })
-                                                .font(.title2.weight(.bold)).monospacedDigit()
+                                                .font(.title3.weight(.bold)).monospacedDigit()
                                                 .lineLimit(1).minimumScaleFactor(0.75)
                                             weekWorkSummary(week.shifts)
                                             Divider()
                                             HStack {
-                                                VStack(alignment: .leading, spacing: 3) {
+                                                VStack(alignment: .leading, spacing: 1) {
                                                     Text("Credit").foregroundStyle(.secondary)
                                                     Text(week.shifts.reduce(0) { $0 + $1.creditEarnings }, format: .currency(code: "USD"))
                                                         .foregroundStyle(.blue).fontWeight(.semibold)
                                                 }
                                                 Spacer(minLength: 4)
-                                                VStack(alignment: .trailing, spacing: 3) {
+                                                VStack(alignment: .trailing, spacing: 1) {
                                                     Text("Cash").foregroundStyle(.secondary)
                                                     Text(week.shifts.reduce(0) { $0 + $1.netCash }, format: .currency(code: "USD"))
                                                         .foregroundStyle(.green).fontWeight(.semibold)
                                                 }
                                             }.font(.caption2).monospacedDigit()
                                         }
-                                        .padding(isExpanded ? 16 : 12)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
-                                        .contentShape(RoundedRectangle(cornerRadius: 20))
+                                        .padding(isExpanded ? 11 : 9)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                        // Outline split by each job's share of the week's earnings, like calendar day fills.
+                                        .overlay(JobShareOutline(fills: JobFill.fills(for: week.shifts), cornerRadius: 14))
+                                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     }
                                     .buttonStyle(PressableButtonStyle(scale: 0.97))
                                     .contextMenu {
@@ -156,7 +157,7 @@ struct WeeklyHistoryView: View {
                             .onAppear { cardsAppeared = true }
                         }
                         
-                        if isExpanded && !olderMonthlyGroups.isEmpty {
+                        if isExpanded && !monthlyGroups.isEmpty {
                             Text("Months")
                                 .font(.headline)
                                 .bold()
@@ -164,7 +165,7 @@ struct WeeklyHistoryView: View {
                                 .padding(.top, 10)
                             
                             VStack(spacing: 12) {
-                                ForEach(olderMonthlyGroups, id: \.key) { month in
+                                ForEach(monthlyGroups, id: \.key) { month in
                                     DisclosureGroup {
                                         VStack(spacing: 8) {
                                             ForEach(month.shifts) { shift in
@@ -365,20 +366,27 @@ struct WeeklyHistoryView: View {
         let hours = weekShifts.reduce(0) { $0 + ($1.hoursWorked ?? 0) }
         let hourly = TipTrackSiriRules.hourlyAverage(
             earningsAndHours: weekShifts.map { ($0.totalEarnings, $0.hoursWorked) })
-        return VStack(alignment: .leading, spacing: 2) {
-            Text(hours > 0
-                ? "\(count) \(count == 1 ? "shift" : "shifts") · \(hours.formatted(.number.precision(.fractionLength(0...2)))) hrs"
-                : "\(count) \(count == 1 ? "shift" : "shifts")")
-            if let hourly {
-                Text("\(hourly.formatted(.currency(code: "USD")))/hr")
-                    .fontWeight(.semibold)
+        let counts = hours > 0
+            ? "\(count) \(count == 1 ? "shift" : "shifts") · \(hours.formatted(.number.precision(.fractionLength(0...2)))) hrs"
+            : "\(count) \(count == 1 ? "shift" : "shifts")"
+        let rate = hourly.map { "\($0.formatted(.currency(code: "USD")))/hr" }
+        // One line when it fits, so the tile stays compact; two lines otherwise.
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                Text(counts)
+                if let rate { Text(" · \(rate)").fontWeight(.semibold) }
             }
+            .fixedSize()
+            VStack(alignment: .leading, spacing: 1) {
+                Text(counts)
+                if let rate { Text(rate).fontWeight(.semibold) }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
         }
-        .font(.caption)
+        .font(.caption2)
         .foregroundStyle(.secondary)
         .monospacedDigit()
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
     }
 }
 

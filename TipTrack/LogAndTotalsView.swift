@@ -9,6 +9,7 @@ struct LogAndTotalsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(FeatureKeys.appLock) private var appLock = false
     @AppStorage(FeatureKeys.weekStart) private var weekStart = 2
     @Query(filter: #Predicate<Shift> { $0.deletedAt == nil }, sort: \Shift.date, order: .forward) private var shifts: [Shift]
@@ -615,12 +616,13 @@ struct LogAndTotalsView: View {
                 Label("Share This App", systemImage: "square.and.arrow.up")
             }
         } label: {
-            Text("TipTrack3r")
-                .font(.title3.bold())
-                .foregroundStyle(.primary)
-                .fixedSize()
+            AppTitleLabel(savedCount: shifts.count,
+                liveColor: liveShift.current.map { active in
+                    jobs.first { $0.id == active.jobID }.map { Color(hex: $0.colorHex) } ?? .green
+                })
         }
         .tint(.primary)
+        .accessibilityLabel("TipTrack3r")
         .accessibilityHint("Share TipTrack3r")
     }
 
@@ -917,6 +919,7 @@ struct LogAndTotalsView: View {
                 if isWideLayout { Spacer(minLength: 0) }
                 expandFormButton
                     .padding(.vertical, 6)
+                    .layoutPriority(-1)
                     .transition(.scale(scale: 0.98).combined(with: .opacity))
             }
         case .spacer1:
@@ -1020,6 +1023,10 @@ struct LogAndTotalsView: View {
         .protectEarnings()
     }
 
+    private var logButtonFills: Bool {
+        !isWideLayout && !dynamicTypeSize.isAccessibilitySize
+    }
+
     private var expandFormButton: some View {
         let jobColor = selectedJob.map { Color(hex: $0.colorHex) }
             ?? (colorfulTheme ? DashboardCardID.logShift.colorfulColor : Color.accentColor)
@@ -1033,8 +1040,10 @@ struct LogAndTotalsView: View {
                     .font(.title3)
                     .bold()
             }
-            .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
+            // Stretches into whatever room the dashboard cards leave so there's no empty band
+            // below it; large text and the wide iPad layout keep the normal size.
+            .frame(maxWidth: .infinity, maxHeight: logButtonFills ? .infinity : nil)
             .background(jobColor)
             .foregroundColor(.white)
             .cornerRadius(18)
@@ -1833,5 +1842,109 @@ private extension View {
         } else {
             self
         }
+    }
+}
+
+/// The "TipTrack3r" title. Its 3 rolls like an odometer digit when a shift is saved, a soft dot
+/// pulses in the job's color while a live shift runs, and a gloss sweeps across once at launch.
+/// Reduce Motion turns all three animations off (the dot stays, without pulsing).
+private struct AppTitleLabel: View {
+    /// The number of logged shifts; the digit rolls when it goes up.
+    let savedCount: Int
+    let liveColor: Color?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var digit = 3
+    /// -1.6 and 1.6 sit fully outside the text, so the band only shows while it sweeps.
+    @State private var glossPhase: CGFloat = -1.6
+    @State private var rollTask: Task<Void, Never>?
+    private static var hasShownGloss = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            title
+                .overlay { if !reduceMotion { gloss.mask(title) } }
+            if let liveColor {
+                LiveTitleDot(color: liveColor)
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .fixedSize()
+        .animation(reduceMotion ? nil : .snappy, value: liveColor != nil)
+        .onChange(of: savedCount) { old, new in
+            // A handful of new shifts is a save; a big jump is a sync or import.
+            guard new > old, new - old <= 3, !reduceMotion else { return }
+            roll()
+        }
+        .onChange(of: reduceMotion) { _, reduce in if reduce { resetRoll() } }
+        .onDisappear(perform: resetRoll)
+        .onAppear(perform: sweepGloss)
+    }
+
+    private var title: some View {
+        Text("TipTrack\(digit)r")
+            .font(.title3.bold())
+            .foregroundStyle(.primary)
+            .monospacedDigit()
+            .contentTransition(reduceMotion ? .identity : .numericText(countsDown: digit == 3))
+    }
+
+    private var gloss: some View {
+        GeometryReader { geometry in
+            LinearGradient(colors: [.clear, .white.opacity(0.7), .clear], startPoint: .leading, endPoint: .trailing)
+                // Taller than the text so the slanted band still covers it top to bottom.
+                .frame(width: geometry.size.width * 0.45, height: geometry.size.height * 2)
+                .rotationEffect(.degrees(12))
+                .offset(x: glossPhase * geometry.size.width * 0.75 + geometry.size.width * 0.28,
+                        y: -geometry.size.height * 0.5)
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// Rolls 3 up to 4 and back down so it settles where it started.
+    private func roll() {
+        resetRoll()
+        rollTask = Task {
+            withAnimation(.snappy(duration: 0.3)) { digit = 4 }
+            try? await Task.sleep(for: .milliseconds(380))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(duration: 0.45, bounce: 0.25)) { digit = 3 }
+        }
+    }
+
+    private func resetRoll() {
+        rollTask?.cancel()
+        rollTask = nil
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { digit = 3 }
+    }
+
+    private func sweepGloss() {
+        guard !reduceMotion, !Self.hasShownGloss else { return }
+        Self.hasShownGloss = true
+        withAnimation(.easeInOut(duration: 1.1).delay(0.5)) { glossPhase = 1.6 }
+    }
+}
+
+/// A small dot that breathes softly in a live shift's job color; steady with Reduce Motion.
+private struct LiveTitleDot: View {
+    let color: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if reduceMotion {
+                dot
+            } else {
+                dot.phaseAnimator([false, true]) { content, dim in
+                    content.opacity(dim ? 0.35 : 1).scaleEffect(dim ? 0.8 : 1)
+                } animation: { _ in .easeInOut(duration: 1.1) }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var dot: some View {
+        Circle().fill(color).frame(width: 7, height: 7)
     }
 }

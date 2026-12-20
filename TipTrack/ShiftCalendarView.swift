@@ -361,31 +361,7 @@ struct ShiftCalendarView: View {
         event.allDay ? "All day" : "\(event.start.formatted(date: .omitted, time: .shortened)) – \(event.end.formatted(date: .omitted, time: .shortened))"
     }
 
-    private struct JobFill: Identifiable {
-        let id: String
-        let color: Color
-        var earnings: Double
-        var share: Double = 0
-    }
-
-    private func jobFills(shifts: [Shift]) -> [JobFill] {
-        var grouped: [String: JobFill] = [:]
-        for shift in shifts {
-            let key = shift.job?.id.uuidString ?? "unassigned"
-            if grouped[key] == nil {
-                grouped[key] = JobFill(id: key,
-                    color: shift.job.map { Color(hex: $0.colorHex) } ?? .secondary,
-                    earnings: 0)
-            }
-            grouped[key]?.earnings += shift.totalEarnings
-        }
-        let total = grouped.values.reduce(0) { $0 + max(0, $1.earnings) }
-        return grouped.values.sorted { $0.id < $1.id }.map { fill in
-            var fill = fill
-            fill.share = total > 0 ? max(0, fill.earnings) / total : 1 / Double(grouped.count)
-            return fill
-        }
-    }
+    private func jobFills(shifts: [Shift]) -> [JobFill] { JobFill.fills(for: shifts) }
 
     // Names each job's color, since days are shaded by each job's share of earnings.
     private var jobColorLegend: some View {
@@ -518,5 +494,60 @@ private struct ScheduleStatusView: View {
         .navigationTitle("Schedule Status")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await schedule.refresh(context: context) }
+    }
+}
+
+/// One job's share of a set of shifts' earnings, used to shade calendar days and outline History week tiles.
+struct JobFill: Identifiable {
+    let id: String
+    let color: Color
+    var earnings: Double
+    var share: Double = 0
+
+    static func fills(for shifts: [Shift]) -> [JobFill] {
+        var grouped: [String: JobFill] = [:]
+        for shift in shifts {
+            let key = shift.job?.id.uuidString ?? "unassigned"
+            if grouped[key] == nil {
+                grouped[key] = JobFill(id: key,
+                    color: shift.job.map { Color(hex: $0.colorHex) } ?? .secondary,
+                    earnings: 0)
+            }
+            grouped[key]?.earnings += shift.totalEarnings
+        }
+        let total = grouped.values.reduce(0) { $0 + max(0, $1.earnings) }
+        return grouped.values.sorted { $0.id < $1.id }.map { fill in
+            var fill = fill
+            fill.share = total > 0 ? max(0, fill.earnings) / total : 1 / Double(grouped.count)
+            return fill
+        }
+    }
+}
+
+/// A thin rounded outline split into job-colored runs, each as long as that job's share of earnings.
+struct JobShareOutline: View {
+    let fills: [JobFill]
+    var cornerRadius: CGFloat = 14
+    var lineWidth: CGFloat = 1.75
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                shape.inset(by: lineWidth / 2)
+                    .trim(from: segment.start, to: segment.end)
+                    .stroke(segment.color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var segments: [(start: CGFloat, end: CGFloat, color: Color)] {
+        var start: CGFloat = 0
+        return fills.filter { $0.share > 0 }.map { fill in
+            let end = min(1, start + CGFloat(fill.share))
+            defer { start = end }
+            return (start, end, fill.color)
+        }
     }
 }

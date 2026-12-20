@@ -11,6 +11,7 @@ extension Shift {
 struct EarningsInsightsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var shiftToEdit: Shift?
     @Query private var jobs: [Job]
     @Query(filter: #Predicate<Shift> { $0.deletedAt == nil }, sort: \Shift.date, order: .reverse) private var shifts: [Shift]
@@ -44,32 +45,19 @@ struct EarningsInsightsView: View {
                     }
                 }
                 Section("Best shifts · per hour") {
-                    ForEach(Array(best.prefix(3))) { record in
-                        Button { openShift(record.id) } label: {
-                            HStack(spacing: 12) {
-                                jobBadge(record.jobID)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    jobAndNotes(record.jobName, notes: record.notes)
-                                    Text(record.date.formatted(date: .abbreviated, time: .omitted)).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 4) {
-                                    Text("\((record.earnings / (record.hours ?? 1)).formatted(.currency(code: "USD")))/hr").bold()
-                                    Text(record.earnings, format: .currency(code: "USD")).font(.caption).foregroundStyle(.secondary)
-                                }.monospacedDigit()
+                    if !best.isEmpty {
+                        // The top three side by side to save room; large text stacks them.
+                        let layout = textSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+                        layout {
+                            ForEach(Array(best.prefix(3))) { record in
+                                bestShiftTile(record)
                             }
-                            .contentShape(Rectangle())
                         }
-                        .foregroundStyle(.primary)
-                        .accessibilityHint("Opens the shift")
-                        .swipeActions {
-                            Button("Hide", systemImage: "eye.slash") { setHidden(true, id: record.id) }
-                                .tint(.gray)
-                        }
-                        .contextMenu {
-                            Button("Hide from Best Shifts", systemImage: "eye.slash") { setHidden(true, id: record.id) }
-                        }
-                        .accessibilityAction(named: "Hide from Best Shifts") { setHidden(true, id: record.id) }
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .padding(1)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
                     }
                     if best.isEmpty {
                         // Timed shifts exist but every one is hidden: point to the Hidden section instead.
@@ -138,6 +126,51 @@ struct EarningsInsightsView: View {
         .lineLimit(1)
     }
 
+    /// A compact Best shifts tile: job badge, date, hourly rate and total.
+    private func bestShiftTile(_ record: EarningsRecord) -> some View {
+        let job = record.jobID.flatMap { id in jobs.first { $0.id == id } }
+        let color = job.map { Color(hex: $0.colorHex) } ?? Color.secondary
+        let hourly = record.earnings / (record.hours ?? 1)
+        return Button { openShift(record.id) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    jobBadge(record.jobID, size: 24)
+                    Text(record.date.formatted(.dateTime.month(.abbreviated).day()))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text("\(hourly.formatted(.currency(code: "USD")))/hr")
+                    .font(.subheadline.weight(.bold))
+                    .padding(.top, 3)
+                Text(record.earnings, format: .currency(code: "USD"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: CardStyle.cornerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: CardStyle.cornerRadius, style: .continuous)
+                .strokeBorder(color.opacity(0.45), lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: CardStyle.cornerRadius, style: .continuous))
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.97))
+        .foregroundStyle(.primary)
+        .contextMenu {
+            Button("Hide from Best Shifts", systemImage: "eye.slash") { setHidden(true, id: record.id) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(record.jobName)\(record.notes.isEmpty ? "" : ", \(record.notes)"), \(record.date.formatted(date: .abbreviated, time: .omitted)), \(hourly.formatted(.currency(code: "USD"))) per hour, \(record.earnings.formatted(.currency(code: "USD"))) total")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Opens the shift")
+        .accessibilityAction { openShift(record.id) }
+        .accessibilityAction(named: "Hide from Best Shifts") { setHidden(true, id: record.id) }
+    }
+
     private func openShift(_ id: UUID) {
         shiftToEdit = shifts.first { $0.id == id }
     }
@@ -164,23 +197,22 @@ struct EarningsInsightsView: View {
                 let job = byWeekday ? nil : jobs.first { $0.id.uuidString == rank.id }
                 let tint = job.map { Color(hex: $0.colorHex) } ?? Color.accentColor
                 NavigationLink(value: RankSelection(id: rank.id, name: rank.name, byWeekday: byWeekday)) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 10) {
                         if byWeekday {
                             weekdayBadge(rank.id, calendar: calendar)
                         } else {
-                            jobBadge(job?.id)
+                            jobBadge(job?.id, size: 26)
                         }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(rank.name).font(.headline).lineLimit(1)
-                            Text("\(rank.count) \(rank.count == 1 ? "timed shift" : "timed shifts")").font(.caption).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(rank.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Text("\(rank.count) \(rank.count == 1 ? "timed shift" : "timed shifts")").font(.caption2).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text("\(rank.hourly.formatted(.currency(code: "USD")))/hr").bold().monospacedDigit()
+                        Text("\(rank.hourly.formatted(.currency(code: "USD")))/hr").font(.subheadline.bold()).monospacedDigit()
                     }
                     RankBar(fraction: top > 0 ? rank.hourly / top : 0, tint: tint)
                 }
-                .padding(.vertical, 2)
                 }
                 .accessibilityHint("Shows the shifts behind this ranking")
             }
@@ -193,7 +225,7 @@ struct EarningsInsightsView: View {
         let difference = comparison.current - comparison.usual
         let ahead = difference >= 0
         let tint: Color = ahead ? .green : .orange
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("THIS WEEK'S PACE")
                     .font(.caption2.weight(.semibold))
@@ -206,7 +238,7 @@ struct EarningsInsightsView: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(ahead ? "+" : "−")\(abs(difference).formatted(.currency(code: "USD")))")
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                    .font(.system(.title, design: .rounded, weight: .bold))
                     .foregroundStyle(tint)
                     .monospacedDigit()
                     .lineLimit(1)
@@ -220,7 +252,7 @@ struct EarningsInsightsView: View {
                 paceStat("Usual", amount: comparison.usual)
             }
         }
-        .padding(16)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: CardStyle.cornerRadius, style: .continuous)
@@ -243,22 +275,22 @@ struct EarningsInsightsView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     /// The job's icon in its color, as on the Edit Shift summary.
-    private func jobBadge(_ jobID: UUID?) -> some View {
+    private func jobBadge(_ jobID: UUID?, size: CGFloat = 30) -> some View {
         let job = jobID.flatMap { id in jobs.first { $0.id == id } }
         let color = job.map { Color(hex: $0.colorHex) } ?? Color.secondary
         return Image(systemName: job?.iconSymbolName ?? "briefcase.fill")
-            .font(.system(size: 14, weight: .semibold))
+            .font(.system(size: size * 0.47, weight: .semibold))
             .symbolRenderingMode(.monochrome)
             .foregroundStyle(color)
-            .frame(width: 30, height: 30)
-            .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .frame(width: size, height: size)
+            .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
             .accessibilityHidden(true)
     }
 
@@ -270,8 +302,8 @@ struct EarningsInsightsView: View {
             .foregroundStyle(Color.accentColor)
             .lineLimit(1)
             .minimumScaleFactor(0.6)
-            .frame(width: 30, height: 30)
-            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .frame(width: 26, height: 26)
+            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .accessibilityHidden(true)
     }
 }

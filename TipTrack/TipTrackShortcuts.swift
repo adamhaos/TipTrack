@@ -666,21 +666,25 @@ struct TipTrackEarningsCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            // Siri's card is narrow: wrap the heading, shrink the total and stack the details so nothing truncates.
             Text(heading)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Label {
                 Text(total, format: .currency(code: "USD"))
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                    .font(.system(.title, design: .rounded, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
             } icon: {
                 Image(systemName: "dollarsign.circle.fill").foregroundStyle(.green)
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) { details }
-                VStack(alignment: .leading, spacing: 4) { details }
-            }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) { details }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()

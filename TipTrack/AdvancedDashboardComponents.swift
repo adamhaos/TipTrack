@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 
 struct DashboardGreeting: View {
@@ -93,13 +94,21 @@ struct DashboardGreeting: View {
 
     var body: some View {
         HStack(alignment: .headlineCenter, spacing: 10) {
+            // The whole headline block opens Insights too; the chevron says it's tappable.
+            Button { openInsights() } label: {
             VStack(alignment: .leading, spacing: 5) {
-                headline
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-                    .contentTransition(reduceMotion ? .identity : .numericText(value: headlineValue))
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: headlineValue)
-                    .alignmentGuide(.headlineCenter) { $0[VerticalAlignment.center] }
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    headline
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                        .contentTransition(reduceMotion ? .identity : .numericText(value: headlineValue))
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: headlineValue)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .alignmentGuide(.headlineCenter) { $0[VerticalAlignment.center] }
                 Text(metric == .today
                     ? todayDetail
                     : "\(weeklyHours.formatted(.number.precision(.fractionLength(0...2)))) hours · \(comparisonText)")
@@ -120,8 +129,12 @@ struct DashboardGreeting: View {
                     }
                 }
             }
-
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Opens earnings insights")
 
             Button {
                 openInsights()
@@ -227,6 +240,7 @@ struct SevenDayDashboardStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let shifts: [Shift]
     let onOpenDay: (Date) -> Void
+    @Query(sort: \Job.name) private var jobs: [Job]
     @Bindable private var schedule = ScheduleStore.shared
     @AppStorage(FeatureKeys.weekStart) private var weekStart = 2
     @State private var weekOffset = 0
@@ -255,7 +269,12 @@ struct SevenDayDashboardStrip: View {
 
     private struct DayMarks {
         var logged: Set<Date> = []
-        var scheduled: Set<Date> = []
+        /// Jobs with a logged or scheduled shift on each day, like the month calendar's dots.
+        var jobIDs: [Date: Set<UUID>] = [:]
+
+        func dotJobIDs(on day: Date) -> [UUID] {
+            (jobIDs[day] ?? []).sorted { $0.uuidString < $1.uuidString }
+        }
     }
 
     /// Which visible days have a logged or scheduled shift, found in one pass each
@@ -265,10 +284,12 @@ struct SevenDayDashboardStrip: View {
         let end = calendar.date(byAdding: .weekOfYear, value: 2, to: weekStartDate) ?? weekStartDate
         var marks = DayMarks()
         for shift in shifts where shift.date >= start && shift.date < end {
-            marks.logged.insert(calendar.startOfDay(for: shift.date))
+            let day = calendar.startOfDay(for: shift.date)
+            marks.logged.insert(day)
+            if let jobID = shift.job?.id { marks.jobIDs[day, default: []].insert(jobID) }
         }
         for event in schedule.events where event.start >= start && event.start < end {
-            marks.scheduled.insert(calendar.startOfDay(for: event.start))
+            marks.jobIDs[calendar.startOfDay(for: event.start), default: []].insert(event.jobID)
         }
         return marks
     }
@@ -340,7 +361,7 @@ struct SevenDayDashboardStrip: View {
                 let day = days[index]
                 let dayColor = TipTrackColorPalette.rainbow[index % TipTrackColorPalette.rainbow.count]
                 let logged = marks.logged.contains(calendar.startOfDay(for: day))
-                let scheduled = marks.scheduled.contains(calendar.startOfDay(for: day))
+                let dotJobs = marks.dotJobIDs(on: calendar.startOfDay(for: day))
 
                 Button {
                     guard !isPaging, dragOffset == 0 else { return }
@@ -352,11 +373,21 @@ struct SevenDayDashboardStrip: View {
                             .foregroundStyle(colorfulTheme ? dayColor : Color.primary)
                         Text(day.formatted(.dateTime.day()))
                             .font(.caption)
-                        Circle()
-                            .fill(colorfulTheme
-                                ? dayColor
-                                : (logged ? Color.green : (scheduled ? Color.blue : Color.secondary.opacity(0.2))))
-                            .frame(width: 6, height: 6)
+                        // One dot per job in its color, matching the month calendar.
+                        HStack(spacing: 2) {
+                            if dotJobs.isEmpty {
+                                Circle()
+                                    .fill(colorfulTheme ? dayColor.opacity(0.3) : Color.secondary.opacity(0.2))
+                                    .frame(width: 5, height: 5)
+                            } else {
+                                ForEach(dotJobs.prefix(4), id: \.self) { jobID in
+                                    Circle()
+                                        .fill(jobColor(jobID))
+                                        .frame(width: 5, height: 5)
+                                }
+                            }
+                        }
+                        .frame(height: 6)
                             // Pops when a shift is logged on this day.
                             .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? false : logged) { dot, scale in
                                 dot.scaleEffect(scale)
@@ -374,10 +405,20 @@ struct SevenDayDashboardStrip: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
+                .accessibilityLabel(dayLabel(day, jobIDs: dotJobs))
                 .accessibilityHint("Shows statistics for this day")
             }
         }
+    }
+
+    private func jobColor(_ id: UUID) -> Color {
+        jobs.first(where: { $0.id == id }).map { Color(hex: $0.colorHex) } ?? .secondary
+    }
+
+    private func dayLabel(_ day: Date, jobIDs: [UUID]) -> String {
+        let names = jobIDs.compactMap { id in jobs.first(where: { $0.id == id })?.name }
+        let date = day.formatted(date: .complete, time: .omitted)
+        return names.isEmpty ? date : "\(date), \(names.joined(separator: ", "))"
     }
 }
 
