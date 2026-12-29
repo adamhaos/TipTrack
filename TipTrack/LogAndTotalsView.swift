@@ -723,6 +723,23 @@ struct LogAndTotalsView: View {
     private var dashboardPresentation: some View {
             dashboardLayout
             .appTitleToolbar(appTitleMenu, inToolbar: !usesSideBar)
+            .toolbar {
+                // Folded iPhone Duo: Log Shift moves to the foot of the side bar. Declared first:
+                // the side bar stacks bottom-bar groups in reverse, so this one ends up last.
+                if usesSideBar && showLogShift {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button {
+                            openLogForm()
+                        } label: {
+                            Label("Log Shift", systemImage: "plus")
+                                .labelStyle(.iconOnly)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(logShiftColor)
+                        .disabled(isFormExpanded)
+                    }
+                }
+            }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -767,22 +784,6 @@ struct LogAndTotalsView: View {
                             .accessibilityLabel("Shift Calendar")
                     }
                     if jobs.count > 1 { statsJobMenu }
-                }
-            }
-            .toolbar {
-                // Folded iPhone Duo: Log Shift moves to the foot of the side bar.
-                if usesSideBar && showLogShift {
-                    ToolbarItem(placement: .bottomBar) {
-                        Button {
-                            openLogForm()
-                        } label: {
-                            Label("Log Shift", systemImage: "plus")
-                                .labelStyle(.iconOnly)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(logShiftColor)
-                        .disabled(isFormExpanded)
-                    }
                 }
             }
             .background {
@@ -957,11 +958,14 @@ struct LogAndTotalsView: View {
     private var dashboardLayout: some View {
         GeometryReader { geometry in
             Group {
-                if usesSideBar {
-                    // The folded Duo screen is short: scroll rather than cut off the last card.
+                if usesSideBar || isWideLayout {
+                    // Short screens (folded Duo, open Duo on its side) scroll rather than cut off
+                    // Log Shift. The minimum height keeps a tall iPad column as it was, with Log
+                    // Shift at the bottom and no bounce.
                     ScrollView {
                         dashboardStack
-                            .frame(width: geometry.size.width, alignment: .top)
+                            .frame(width: geometry.size.width)
+                            .frame(minHeight: geometry.size.height, alignment: .top)
                     }
                     .scrollBounceBehavior(.basedOnSize)
                 } else {
@@ -990,7 +994,7 @@ struct LogAndTotalsView: View {
             if usesSideBar {
                 appTitleMenu
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                    .padding(.top, 2)
             }
             if isFirstRun {
                 FirstJobCard { isAddingFirstJob = true }
@@ -1243,6 +1247,14 @@ struct LogAndTotalsView: View {
                     }
                 }
             }
+            // The folded Duo screen is too short for the whole form: keep Save in view
+            // while the fields and keypad scroll above it.
+            if usesSideBar {
+                saveShiftButton
+                    .padding(.horizontal, 24)
+                    .padding(.top, 8)
+                    .padding(.bottom, max(12, bottomInset))
+            }
         }
         .frame(height: sheetHeight + bottomInset)
         .frame(maxWidth: centered ? 480 : .infinity)
@@ -1451,42 +1463,48 @@ struct LogAndTotalsView: View {
             }
             .padding(.top, 2)
 
-            Button { saveShift() } label: {
-                HStack(spacing: 8) {
-                    Spacer()
-                    ZStack {
-                        Image(systemName: "circle.dashed")
-                            .opacity(isFormHasData ? 0 : 1)
-                        Image(systemName: "checkmark.circle.fill")
-                            .opacity(isFormHasData ? 1 : 0)
-                    }
-                    ZStack {
-                        Text("Enter Shift Information")
-                            .opacity(isFormHasData ? 0 : 1)
-                        HStack(spacing: 4) {
-                            Text("Save")
-                            RollingCurrencyText(amount: draftTotal)
-                                .monospacedDigit()
-                            Text("· \(selectedDate.formatted(.dateTime.month().day()))")
-                        }
-                        .opacity(isFormHasData ? 1 : 0)
-                    }
-                        .font(.headline)
-                        .bold()
-                    Spacer()
-                }
-                .padding(.vertical, 14)
-                .background(
-                    isFormHasData ? AnyShapeStyle(jobColor) : AnyShapeStyle(Color(UIColor.tertiarySystemFill))
-                )
-                .foregroundColor(isFormHasData ? .white : .secondary)
-                .cornerRadius(14)
-            }
-            .disabled(!isFormHasData)
-            .animation(.easeInOut(duration: 0.24), value: isFormHasData)
+            // Folded iPhone Duo pins Save below the scrolling form instead.
+            if !usesSideBar { saveShiftButton }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    private var saveShiftButton: some View {
+        let jobColor = logShiftColor
+        return Button { saveShift() } label: {
+            HStack(spacing: 8) {
+                Spacer()
+                ZStack {
+                    Image(systemName: "circle.dashed")
+                        .opacity(isFormHasData ? 0 : 1)
+                    Image(systemName: "checkmark.circle.fill")
+                        .opacity(isFormHasData ? 1 : 0)
+                }
+                ZStack {
+                    Text("Enter Shift Information")
+                        .opacity(isFormHasData ? 0 : 1)
+                    HStack(spacing: 4) {
+                        Text("Save")
+                        RollingCurrencyText(amount: draftTotal)
+                            .monospacedDigit()
+                        Text("· \(selectedDate.formatted(.dateTime.month().day()))")
+                    }
+                    .opacity(isFormHasData ? 1 : 0)
+                }
+                    .font(.headline)
+                    .bold()
+                Spacer()
+            }
+            .padding(.vertical, 14)
+            .background(
+                isFormHasData ? AnyShapeStyle(jobColor) : AnyShapeStyle(Color(UIColor.tertiarySystemFill))
+            )
+            .foregroundColor(isFormHasData ? .white : .secondary)
+            .cornerRadius(14)
+        }
+        .disabled(!isFormHasData)
+        .animation(.easeInOut(duration: 0.24), value: isFormHasData)
     }
 
     private func inputDisplayRow(title: String, value: String, field: Field) -> some View {
