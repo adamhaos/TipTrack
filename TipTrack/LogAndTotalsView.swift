@@ -9,6 +9,7 @@ struct LogAndTotalsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @AppStorage(FeatureKeys.appLock) private var appLock = false
     @AppStorage(FeatureKeys.weekStart) private var weekStart = 2
     @Query(filter: #Predicate<Shift> { $0.deletedAt == nil }, sort: \Shift.date, order: .forward) private var shifts: [Shift]
@@ -295,10 +296,13 @@ struct LogAndTotalsView: View {
         }
     }
 
-    /// True on an iPad window wide enough for two columns. iPhone, and iPad in Split View
-    /// or Slide Over, keep the phone layout.
+    /// True in a window wide enough for two columns: a full-size iPad, or iPhone Duo open
+    /// and held sideways. Decided by size, not device, so folding or unfolding a Duo switches
+    /// layouts on the fly. Regular iPhones (always compact width here), iPad in narrow Split
+    /// View or Slide Over, and an open Duo held upright (669pt) keep the phone layout.
+    /// Regular height too, so a big iPhone on its side (short and wide) never splits.
     private func usesWideLayout(width: CGFloat) -> Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular && width >= 700
+        horizontalSizeClass == .regular && verticalSizeClass == .regular && width >= 700
     }
 
     private func dashboardColumnWidth(totalWidth: CGFloat) -> CGFloat {
