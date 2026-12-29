@@ -100,6 +100,9 @@ struct LogAndTotalsView: View {
     /// iPad with room for two columns: dashboard on the left, Calendar/History always open
     /// on the right, Settings as a sheet and Log Shift as a centered card.
     @State private var isWideLayout = false
+    /// True where the system can lay bars out down the side (iPhone Duo). Read from the
+    /// toolbarVerticalEdge environment value, which is nil on every other iPhone and iPad.
+    @State private var hasVerticalBars = false
     @State private var sidePaneShowsHistory = false
     /// The side page asked for but not shown yet; the newest request wins.
     @State private var pendingSidePage: Bool?
@@ -303,6 +306,13 @@ struct LogAndTotalsView: View {
     /// Regular height too, so a big iPhone on its side (short and wide) never splits.
     private func usesWideLayout(width: CGFloat) -> Bool {
         horizontalSizeClass == .regular && verticalSizeClass == .regular && width >= 700
+    }
+
+    /// iPhone Duo folded: the bar runs down the side next to the status bar. The buttons sit
+    /// at the bottom of it with Log Shift last, in thumb reach, and the title moves into the
+    /// dashboard so it centers over the cards. The phone layout elsewhere is unchanged.
+    private var usesSideBar: Bool {
+        hasVerticalBars && horizontalSizeClass == .compact && !isWideLayout
     }
 
     private func dashboardColumnWidth(totalWidth: CGFloat) -> CGFloat {
@@ -712,13 +722,13 @@ struct LogAndTotalsView: View {
 
     private var dashboardPresentation: some View {
             dashboardLayout
-            .appTitleToolbar(appTitleMenu)
+            .appTitleToolbar(appTitleMenu, inToolbar: !usesSideBar)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 // Settings and History on the left; Calendar, then the job filter, on the right.
                 // History and Calendar are drawn heavier so the two main destinations stand out.
-                ToolbarItemGroup(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: usesSideBar ? .bottomBar : .topBarLeading) {
                     Button {
                         presentSettings()
                     } label: {
@@ -727,6 +737,7 @@ struct LogAndTotalsView: View {
                             .foregroundStyle(isFormExpanded ? Color.gray : (colorfulTheme ? Color.pink : Color.accentColor))
                     }
                     .disabled(isFormExpanded)
+                    .accessibilityLabel("Settings")
                     // On a wide iPad History is always open in the side pane.
                     if !isWideLayout {
                         Button {
@@ -742,7 +753,7 @@ struct LogAndTotalsView: View {
                 }
             }
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: usesSideBar ? .bottomBar : .topBarTrailing) {
                     // On a wide iPad the calendar is always open in the side pane.
                     if !isWideLayout {
                         Button {
@@ -756,6 +767,27 @@ struct LogAndTotalsView: View {
                             .accessibilityLabel("Shift Calendar")
                     }
                     if jobs.count > 1 { statsJobMenu }
+                }
+            }
+            .toolbar {
+                // Folded iPhone Duo: Log Shift moves to the foot of the side bar.
+                if usesSideBar && showLogShift {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button {
+                            openLogForm()
+                        } label: {
+                            Label("Log Shift", systemImage: "plus")
+                                .labelStyle(.iconOnly)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(logShiftColor)
+                        .disabled(isFormExpanded)
+                    }
+                }
+            }
+            .background {
+                if #available(iOS 27.1, *) {
+                    VerticalToolbarEdgeProbe(isVertical: $hasVerticalBars)
                 }
             }
             .sheet(isPresented: $isAddingFirstJob) {
@@ -924,22 +956,19 @@ struct LogAndTotalsView: View {
 
     private var dashboardLayout: some View {
         GeometryReader { geometry in
-            VStack(spacing: 4) {
-                if isFirstRun {
-                    FirstJobCard { isAddingFirstJob = true }
-                        .padding(.vertical, 6)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                }
-                ForEach(dashboardCards.filter { !isFirstRun || ![.greeting, .monthly, .weekly].contains($0) }) { card in
-                    dashboardCard(card)
-                        .tint(colorfulTheme ? card.colorfulColor : Color.accentColor)
+            Group {
+                if usesSideBar {
+                    // The folded Duo screen is short: scroll rather than cut off the last card.
+                    ScrollView {
+                        dashboardStack
+                            .frame(width: geometry.size.width, alignment: .top)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                } else {
+                    dashboardStack
+                        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
                 }
             }
-            .animation(sheetAnimation, value: isFirstRun)
-            .padding(.horizontal)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: liveShift.current?.id)
             .allowsHitTesting(!isFormExpanded)
             .accessibilityHidden(isFormExpanded)
@@ -954,6 +983,29 @@ struct LogAndTotalsView: View {
             // On the dashboard rather than the toast, so it stays open after the toast leaves.
             .sheet(isPresented: $isShowingSavedInsight) { EarningsInsightsView(initialSection: savedInsightSection) }
         }
+    }
+
+    private var dashboardStack: some View {
+        VStack(spacing: 4) {
+            if usesSideBar {
+                appTitleMenu
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            if isFirstRun {
+                FirstJobCard { isAddingFirstJob = true }
+                    .padding(.vertical, 6)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+            ForEach(dashboardCards.filter { !isFirstRun || ![.greeting, .monthly, .weekly].contains($0) }) { card in
+                dashboardCard(card)
+                    .tint(colorfulTheme ? card.colorfulColor : Color.accentColor)
+            }
+        }
+        .animation(sheetAnimation, value: isFirstRun)
+        .padding(.horizontal)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
     }
 
     @ViewBuilder
@@ -980,7 +1032,7 @@ struct LogAndTotalsView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         case .logShift:
-            if showLogShift {
+            if showLogShift && !usesSideBar {
                 // A tall iPad column would leave a gap under the button; keep it at the bottom.
                 if isWideLayout { Spacer(minLength: 0) }
                 expandFormButton
@@ -1089,9 +1141,13 @@ struct LogAndTotalsView: View {
         .protectEarnings()
     }
 
-    private var expandFormButton: some View {
-        let jobColor = selectedJob.map { Color(hex: $0.colorHex) }
+    private var logShiftColor: Color {
+        selectedJob.map { Color(hex: $0.colorHex) }
             ?? (colorfulTheme ? DashboardCardID.logShift.colorfulColor : Color.accentColor)
+    }
+
+    private var expandFormButton: some View {
+        let jobColor = logShiftColor
         return Button {
             openLogForm()
         } label: {
@@ -2118,8 +2174,10 @@ private extension View {
     /// Puts the app name on the left beside the settings cog as plain text: on iOS 26
     /// and later the toolbar would otherwise wrap it in the cog's glass bubble.
     @ViewBuilder
-    func appTitleToolbar(_ title: some View) -> some View {
-        if #available(iOS 26.0, *) {
+    func appTitleToolbar(_ title: some View, inToolbar: Bool = true) -> some View {
+        if !inToolbar {
+            self
+        } else if #available(iOS 26.0, *) {
             toolbar {
                 ToolbarItem(placement: .principal) { title }
                     .sharedBackgroundVisibility(.hidden)
@@ -2304,5 +2362,18 @@ private struct LiveTitleDot: View {
 
     private var dot: some View {
         Circle().fill(color).frame(width: 7, height: 7)
+    }
+}
+
+/// Reports whether the system can show vertical bars here (iPhone Duo).
+@available(iOS 27.1, *)
+private struct VerticalToolbarEdgeProbe: View {
+    @Binding var isVertical: Bool
+    @Environment(\.toolbarVerticalEdge) private var edge
+
+    var body: some View {
+        Color.clear
+            .onAppear { isVertical = edge != nil }
+            .onChange(of: edge) { _, newEdge in isVertical = newEdge != nil }
     }
 }
